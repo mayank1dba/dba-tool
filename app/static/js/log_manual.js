@@ -277,34 +277,83 @@ function lmLoadResults(jobId) {
 }
 
 // ── render results ────────────────────────────────────────────────────────
+function lmHelp(text) {
+    return `<i class="ti ti-help-circle lm-help" data-bs-toggle="tooltip" title="${text.replace(/"/g,'&quot;')}"></i>`;
+}
+
+function lmInitTooltips(root) {
+    root.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => {
+        bootstrap.Tooltip.getInstance(el)?.dispose();
+        new bootstrap.Tooltip(el);
+    });
+}
+
+function lmFormatTs(ts) {
+    return ts ? ts.toString().slice(0,19).replace('T',' ') : '—';
+}
+
 function lmRenderResults(data) {
     const s = data.summary || {};
 
-    // Meta label
+    // Plain-English headline
+    const pctNoIndex = s.total_slow_ops ? Math.round(s.collscans / s.total_slow_ops * 100) : 0;
+    const headline = `We found <strong>${lmN(s.total_slow_ops)}</strong> slow queries in this log` +
+        (s.collscans > 0
+            ? `, and <strong>${pctNoIndex}%</strong> of them (${lmN(s.collscans)}) had no index to help — ` +
+              `the most common, most fixable cause of a slow database.`
+            : `. Good news — every one of them was able to use an index.`) +
+        ` The worst one took <strong>${lmMs(s.p99_ms)}</strong> to run.`;
+    const headlineEl = document.getElementById('lm-headline');
+    if (headlineEl) headlineEl.innerHTML = headline;
+
+    // Meta line — plain sentence with time period + generation timestamp
+    const entries = Object.entries(data.timeline || {}).sort((a,b) => a[0].localeCompare(b[0]));
+    const period = entries.length
+        ? `covering ${entries[0][0]} &rarr; ${entries[entries.length-1][0]}`
+        : '';
     const meta = document.getElementById('lm-result-meta');
-    if (meta) meta.textContent =
-        `${data.server} · ${data.engine} · ${data.filename} · threshold >${data.threshold_ms}ms`;
+    if (meta) meta.innerHTML =
+        `Analyzed <strong>${data.filename}</strong> from <strong>${data.server}</strong> (${data.engine}) &middot; ` +
+        `queries slower than ${data.threshold_ms}ms ${period ? '&middot; ' + period : ''} &middot; ` +
+        `report generated ${lmFormatTs(data.generated_at)}`;
 
     // Clear any stale 0ms display first
     document.getElementById('lm-chips').innerHTML = '';
 
     // Summary chips
     const chips = [
-        {label:'Slow ops',    val:lmN(s.total_slow_ops), color:s.total_slow_ops>10000?'var(--dba-red)':'var(--dba-text-1)'},
-        {label:'P99 latency', val:lmMs(s.p99_ms), color:s.p99_ms>5000?'var(--dba-red)':s.p99_ms>1000?'var(--dba-amber)':'var(--dba-text-1)'},
-        {label:'P95 latency', val:lmMs(s.p95_ms), color:s.p95_ms>1000?'var(--dba-amber)':'var(--dba-text-1)'},
-        {label:'Avg latency', val:lmMs(s.avg_ms), color:'var(--dba-text-1)'},
-        {label:'COLLSCAN',    val:lmN(s.collscans), color:s.collscans>0?'var(--dba-red)':'var(--dba-green)'},
-        {label:'No limit()',  val:lmN(s.no_limit),  color:s.no_limit>0?'var(--dba-amber)':'var(--dba-green)'},
-        {label:'Patterns',    val:lmN(s.unique_patterns), color:'var(--dba-text-1)'},
+        {label:'Slow Queries Found', term:'Slow ops', val:lmN(s.total_slow_ops),
+         color:s.total_slow_ops>10000?'var(--dba-red)':'var(--dba-text-1)',
+         help:`How many times a query ran slower than your threshold of ${data.threshold_ms}ms. Each repeat of the same query counts separately.`},
+        {label:'Worst Case', term:'P99', val:lmMs(s.p99_ms),
+         color:s.p99_ms>5000?'var(--dba-red)':s.p99_ms>1000?'var(--dba-amber)':'var(--dba-text-1)',
+         help:'99 out of 100 slow queries finished faster than this — close to the worst experience a real user felt.'},
+        {label:'Typical Slow Case', term:'P95', val:lmMs(s.p95_ms),
+         color:s.p95_ms>1000?'var(--dba-amber)':'var(--dba-text-1)',
+         help:'95 out of 100 slow queries finished faster than this.'},
+        {label:'Average Time', term:null, val:lmMs(s.avg_ms), color:'var(--dba-text-1)',
+         help:'The average time these slow queries took to complete.'},
+        {label:'No Index Used', term:'COLLSCAN', val:lmN(s.collscans),
+         color:s.collscans>0?'var(--dba-red)':'var(--dba-green)',
+         help:'Queries that had to check every single record because no index could jump straight to the right ones — the #1 fixable cause of a slow database.'},
+        {label:'No Limit Set', term:'no limit()', val:lmN(s.no_limit),
+         color:s.no_limit>0?'var(--dba-amber)':'var(--dba-green)',
+         help:"Queries that didn't cap how many results to return — these can pull back far more data than needed and slow the whole system down."},
+        {label:'Unique Query Types', term:'Patterns', val:lmN(s.unique_patterns), color:'var(--dba-text-1)',
+         help:'The number of distinct kinds of queries found — the same query run 1,000 times with different values still counts once.'},
+        {label:'Log Lines Scanned', term:null, val:lmN(s.log_lines_scanned), color:'var(--dba-text-1)',
+         help:'Total lines read from the log file to produce this report.'},
     ];
     document.getElementById('lm-chips').innerHTML = chips.map(c =>
         `<div style="background:var(--dba-bg-card);border:0.5px solid var(--dba-border);
-                     border-radius:8px;padding:8px 14px;min-width:85px">
-            <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:3px">${c.label}</div>
+                     border-radius:8px;padding:8px 14px;min-width:95px">
+            <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:3px">
+                ${c.label}${c.term ? ` (${c.term})` : ''} ${lmHelp(c.help)}
+            </div>
             <div style="font-size:18px;font-weight:500;color:${c.color}">${c.val}</div>
          </div>`
     ).join('');
+    lmInitTooltips(document.getElementById('lm-chips'));
 
     // Findings
     lmRenderInsights(data.insights || []);
@@ -312,6 +361,7 @@ function lmRenderResults(data) {
     // Queries
     lmAllQueries = data.top_queries || [];
     lmRenderQueryTable(lmAllQueries);
+    lmInitTooltips(document.getElementById('tab-queries'));
 
     // Timeline
     lmRenderTimeline(data.timeline || {});
@@ -371,7 +421,7 @@ function lmRenderQueryTable(queries, opFilter='', search='') {
         const pat   = (q.pattern||q.query_shape||'').slice(0,55);
         const exam  = q.docs_examined
             ? (q.docs_returned
-                ? `${lmN(q.docs_examined)}/${lmN(q.docs_returned)}`
+                ? `${lmN(q.docs_examined)} &rarr; ${lmN(q.docs_returned)}`
                 : lmN(q.docs_examined))
             : '—';
         return `<tr style="cursor:pointer" onclick="lmShowDetail(${i})">
@@ -434,17 +484,20 @@ function lmShowDetail(idx) {
         <!-- stats grid -->
         <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px">
             ${[
-                ['Count',         lmN(q.count),          ''],
-                ['Avg latency',   lmMs(q.avg_ms),        q.avg_ms>5000?'var(--dba-red)':q.avg_ms>1000?'var(--dba-amber)':''],
-                ['P99 latency',   lmMs(q.p99_ms),        q.p99_ms>5000?'var(--dba-red)':'var(--dba-amber)'],
-                ['Min latency',   lmMs(q.min_ms),        ''],
-                ['Total time',    lmMs(q.total_ms),      'var(--dba-amber)'],
-                ['Docs examined', lmN(q.docs_examined),  q.docs_examined>10000?'var(--dba-red)':''],
-                ['Docs returned', lmN(q.docs_returned),  ''],
-                ['Efficiency',    efficiency,             efficiency==='—'||parseFloat(efficiency)<1?'var(--dba-red)':''],
-            ].map(([l,v,c])=>
+                ['Count',         lmN(q.count),          '', null],
+                ['Avg latency',   lmMs(q.avg_ms),        q.avg_ms>5000?'var(--dba-red)':q.avg_ms>1000?'var(--dba-amber)':'', null],
+                ['P99 latency',   lmMs(q.p99_ms),        q.p99_ms>5000?'var(--dba-red)':'var(--dba-amber)',
+                 '99 out of 100 runs of this query were faster than this — close to its worst-case time.'],
+                ['Min latency',   lmMs(q.min_ms),        '', 'The fastest this query pattern was ever seen to run.'],
+                ['Total time',    lmMs(q.total_ms),      'var(--dba-amber)', null],
+                ['Docs examined', lmN(q.docs_examined),  q.docs_examined>10000?'var(--dba-red)':'',
+                 'How many records the database had to look through to answer this query.'],
+                ['Docs returned', lmN(q.docs_returned),  '', 'How many records the query actually needed/returned.'],
+                ['Efficiency',    efficiency,             efficiency==='—'||parseFloat(efficiency)<1?'var(--dba-red)':'',
+                 'Returned records as a percentage of records examined. Low = the database did a lot of unnecessary work.'],
+            ].map(([l,v,c,h])=>
                 `<div style="background:var(--dba-bg-hover);border-radius:6px;padding:8px 10px">
-                    <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:3px">${l}</div>
+                    <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:3px">${l}${h ? ' ' + lmHelp(h) : ''}</div>
                     <div style="font-size:13px;font-weight:500;color:${c||'var(--dba-text-1)'}">${v}</div>
                  </div>`
             ).join('')}
@@ -481,6 +534,7 @@ function lmShowDetail(idx) {
             `}
         </div>`;
 
+    lmInitTooltips(document.getElementById('lm-detail-body'));
     document.getElementById('lm-detail').scrollIntoView({behavior:'smooth'});
 }
 
@@ -529,12 +583,13 @@ function lmRenderSuggestions(suggestions) {
         return;
     }
     el.innerHTML = suggestions.map(s => {
-        const col = s.impact === 'high' ? 'var(--dba-red)' : 'var(--dba-amber)';
+        const col   = s.impact === 'high' ? 'var(--dba-red)' : 'var(--dba-amber)';
+        const emoji = s.impact === 'high' ? '🔥' : '⚠️';
+        const label = s.impact === 'high' ? 'High impact' : 'Medium impact';
         return `<div style="background:var(--dba-bg-hover);border:0.5px solid ${col};
                             border-radius:8px;padding:12px 14px;margin-bottom:10px">
-                    <div style="font-size:10px;color:${col};font-weight:500;
-                                text-transform:uppercase;margin-bottom:6px">
-                        ${s.impact} impact · ${s.note}
+                    <div style="font-size:11px;color:${col};font-weight:500;margin-bottom:6px">
+                        ${emoji} ${label} — fixes ${lmN(s.count)} slow queries (${s.note})
                     </div>
                     <pre style="font-size:10px;font-family:monospace;color:var(--dba-text-1);
                                 margin:0;white-space:pre-wrap;line-height:1.6">${s.cmd}</pre>

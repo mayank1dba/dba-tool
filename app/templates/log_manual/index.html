@@ -106,15 +106,18 @@
 <!-- Results section (hidden until diagnosis done) -->
 <div id="lm-results" style="display:none">
 
+  <!-- plain-English headline -->
+  <div id="lm-headline" class="dba-metric-card mb-3" style="font-size:13px;line-height:1.6;color:var(--dba-text-1)"></div>
+
   <!-- summary strip -->
   <div class="dba-section-label mb-2">
     <i class="ti ti-chart-bar" aria-hidden="true"></i> Diagnosis summary
-    <span id="lm-result-meta" style="font-size:10px;font-weight:400;color:var(--dba-text-4);margin-left:6px"></span>
     <a id="lm-export-btn" href="#"
        class="btn btn-sm btn-outline-secondary ms-auto" style="font-size:11px">
       <i class="ti ti-download" aria-hidden="true"></i> Export CSV
     </a>
   </div>
+  <div id="lm-result-meta" style="font-size:11px;color:var(--dba-text-4);margin-bottom:8px"></div>
   <div class="d-flex gap-2 flex-wrap mb-3" id="lm-chips"></div>
 
   <!-- engine tabs for results -->
@@ -164,15 +167,25 @@
             <th>Namespace</th>
             <th>Op</th>
             <th>Count</th>
-            <th>Avg</th>
-            <th>P99</th>
-            <th>Total time</th>
-            <th>Examined</th>
-            <th>Index</th>
+            <th>Avg <i class="ti ti-help-circle lm-help" data-bs-toggle="tooltip"
+                title="Average time this query pattern took to run, across all its occurrences."></i></th>
+            <th>P99 <i class="ti ti-help-circle lm-help" data-bs-toggle="tooltip"
+                title="99% of this query pattern's runs were faster than this — close to its worst-case time."></i></th>
+            <th>Total time <i class="ti ti-help-circle lm-help" data-bs-toggle="tooltip"
+                title="The combined time this query pattern cost overall — useful for finding the biggest time-wasters, not just the single slowest run."></i></th>
+            <th>Scanned &rarr; Returned <i class="ti ti-help-circle lm-help" data-bs-toggle="tooltip"
+                title="How many records the database had to look through (left) to find how many it actually returned (right). A huge gap means an index could help a lot."></i></th>
+            <th>Index <i class="ti ti-help-circle lm-help" data-bs-toggle="tooltip"
+                title="Whether this query could use an index to find data quickly (green) or had to scan everything (red)."></i></th>
           </tr>
         </thead>
         <tbody id="lm-query-tbody"></tbody>
       </table>
+    </div>
+    <div style="font-size:10px;color:var(--dba-text-4);margin-top:6px">
+      <span class="badge bg-success" style="font-size:9px">&nbsp;</span> Used an index (fast path)
+      &nbsp;&nbsp;<span class="badge bg-danger" style="font-size:9px">&nbsp;</span> Full scan / COLLSCAN (slow — needs an index)
+      &nbsp;&nbsp;<span class="badge bg-secondary" style="font-size:9px">&nbsp;</span> Unknown
     </div>
   </div>
 
@@ -180,13 +193,14 @@
   <div id="tab-timeline" class="lm-panel" style="display:none">
     <div class="dba-metric-card">
       <div style="font-size:11px;color:var(--dba-text-4);margin-bottom:8px">
-        Slow op frequency by hour — stacked by severity
+        This shows how many slow queries happened each hour. Taller bars = more slow queries at that time;
+        red segments are the worst offenders (over 5 seconds).
       </div>
       <div id="lm-timeline" style="height:80px;position:relative"></div>
       <div style="display:flex;gap:12px;margin-top:6px;font-size:10px;color:var(--dba-text-4)">
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-red);margin-right:3px"></span>&gt;5s</span>
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-amber);margin-right:3px"></span>1–5s</span>
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-blue);margin-right:3px"></span>&lt;1s</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-red);margin-right:3px"></span>Very slow (over 5s)</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-amber);margin-right:3px"></span>Slow (1–5s)</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-blue);margin-right:3px"></span>Mildly slow (under 1s)</span>
       </div>
       <div id="lm-timeline-labels" style="font-size:9px;color:var(--dba-text-4);margin-top:4px;
            display:flex;justify-content:space-between"></div>
@@ -195,11 +209,23 @@
 
   <!-- index suggestions tab -->
   <div id="tab-indexes" class="lm-panel" style="display:none">
+    <div style="font-size:11px;color:var(--dba-text-3);background:var(--dba-bg-hover);
+                border-radius:8px;padding:10px 12px;margin-bottom:10px;line-height:1.6">
+      <i class="ti ti-bulb" aria-hidden="true"></i>
+      <strong>What's an index?</strong> Think of it like a book's index — it lets the database jump
+      straight to the matching rows instead of reading every single row to check. Below are
+      ready-to-copy commands for the indexes most likely to fix your slowest queries. Share these
+      with whoever manages this database — they should be run during a quiet, low-traffic period.
+    </div>
     <div id="lm-suggestions"></div>
   </div>
 
   <!-- patterns tab -->
   <div id="tab-patterns" class="lm-panel" style="display:none">
+    <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:8px">
+      Each row is a distinct kind of query, sorted by how much total time it cost.
+      🔴 no index (slow) &nbsp;·&nbsp; 🟠 indexed but still slow &nbsp;·&nbsp; 🟢 fast
+    </div>
     <div id="lm-patterns"></div>
   </div>
 
@@ -218,6 +244,8 @@
 </div>
 
 <style>
+.lm-help{font-size:11px;color:var(--dba-text-4);cursor:help;margin-left:2px}
+.lm-help:hover{color:var(--dba-blue)}
 .lm-tab{padding:7px 14px;border:none;border-bottom:2px solid transparent;
     background:transparent;font-size:12px;color:var(--dba-text-3);cursor:pointer;
     display:flex;align-items:center;gap:5px;transition:all .1s}

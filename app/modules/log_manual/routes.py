@@ -297,7 +297,7 @@ def export_csv(job_id: str):
 
 
 # ── streaming parse with progress updates ────────────────────────────────
-def _parse_with_progress(filepath: str, engine: str, upd_fn) -> list:
+def _parse_with_progress(filepath: str, engine: str, upd_fn) -> tuple:
     """Parse log file line by line with progress callbacks every 50k lines."""
     import gzip as _gz, json as _json
 
@@ -352,7 +352,7 @@ def _parse_with_progress(filepath: str, engine: str, upd_fn) -> list:
         queries = parse_file(filepath)
         upd_fn(50, f"Parsed {len(queries):,} slow entries")
 
-    return queries
+    return queries, total_lines
 
 
 # ── core diagnosis runner ─────────────────────────────────────────────────
@@ -367,17 +367,17 @@ def _run_diagnosis(job_id: str, server: str, engine: str,
         if engine == "mongodb":
             from app.modules.slow_log.mongo_parser import aggregate_patterns
             upd(15, "Parsing MongoDB log — counting lines…")
-            queries = _parse_with_progress(filepath, "mongodb", upd)
+            queries, total_lines = _parse_with_progress(filepath, "mongodb", upd)
 
         elif engine in ("mysql", "mariadb"):
             from app.modules.slow_log.mysql_parser import aggregate_patterns
             upd(15, "Parsing MySQL/MariaDB slow log…")
-            queries = _parse_with_progress(filepath, engine, upd)
+            queries, total_lines = _parse_with_progress(filepath, engine, upd)
 
         elif engine == "postgresql":
             from app.modules.log_analyzer.pg_parser import aggregate_patterns
             upd(15, "Parsing PostgreSQL log…")
-            queries = _parse_with_progress(filepath, "postgresql", upd)
+            queries, total_lines = _parse_with_progress(filepath, "postgresql", upd)
 
         else:
             raise ValueError(f"Unsupported engine: {engine}")
@@ -398,7 +398,7 @@ def _run_diagnosis(job_id: str, server: str, engine: str,
         patterns = aggregate_patterns(queries)
 
         upd(80, f"{len(patterns):,} unique patterns found. Building analysis…")
-        result = _build_result(server, engine, filepath, queries, patterns, threshold_ms)
+        result = _build_result(server, engine, filepath, queries, patterns, threshold_ms, total_lines)
 
         upd(92, "Saving results…")
         meta_dir = _log_root() / ".meta"
@@ -507,7 +507,7 @@ def _normalise_pattern(p: dict) -> dict:
     }
 
 
-def _build_result(server, engine, filepath, queries, patterns, threshold_ms):
+def _build_result(server, engine, filepath, queries, patterns, threshold_ms, total_lines=0):
     # Normalise all queries and patterns to common schema
     queries  = [_normalise_query(q)  for q in queries]
     patterns = [_normalise_pattern(p) for p in patterns]
@@ -555,6 +555,7 @@ def _build_result(server, engine, filepath, queries, patterns, threshold_ms):
             "collscans":        collscans,
             "no_limit":         no_limit,
             "unique_patterns":  len(patterns),
+            "log_lines_scanned": total_lines,
         },
         "timeline":          timeline,
         "top_queries":       top,
