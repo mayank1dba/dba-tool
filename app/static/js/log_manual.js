@@ -283,10 +283,18 @@ function lmHelp(text) {
 }
 
 function lmInitTooltips(root) {
-    root.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => {
-        bootstrap.Tooltip.getInstance(el)?.dispose();
-        new bootstrap.Tooltip(el);
-    });
+    // Bootstrap's JS (tooltip support) loads from a CDN — if it's blocked or
+    // slow on this network, never let that break the rest of the results
+    // rendering/tab-switching below this call.
+    if (!root || typeof bootstrap === 'undefined' || !bootstrap.Tooltip) return;
+    try {
+        root.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => {
+            bootstrap.Tooltip.getInstance(el)?.dispose();
+            new bootstrap.Tooltip(el);
+        });
+    } catch (e) {
+        console.error('Tooltip init failed:', e);
+    }
 }
 
 function lmFormatTs(ts) {
