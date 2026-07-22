@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit" if server else "New" }} Server - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="mb-3">
+    <div class="dba-page-title">{{ "Edit Server" if server else "New Server" }}</div>
+    <div class="dba-page-sub">{{ "Update connection details, metadata, and PMM mapping." if server else "Register a database server. Credentials are stored encrypted." }}</div>
+</div>
+
+<div class="dba-metric-card" style="max-width: 760px; padding:20px">
+    <form method="post">
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label class="form-label">Project *</label>
+                    <select name="project_id" class="form-select" required>
+                        <option value="">-- select --</option>
+                        {% for p in projects %}
+                        <option value="{{ p.id }}" {% if form.get('project_id')|string == p.id|string %}selected{% endif %}>{{ p.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">Server Name *</label>
+                    <input type="text" name="name" class="form-control" placeholder="e.g. mysql-prod-01"
+                           value="{{ form.get('name', '') }}" required>
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label">Database Type *</label>
+                    <select name="db_type" class="form-select" required>
+                        {% for value, label in db_types %}
+                        <option value="{{ value }}" {% if form.get('db_type') == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Role *</label>
+                    <select name="role" class="form-select" required>
+                        {% for value, label in roles %}
+                        <option value="{{ value }}" {% if form.get('role') == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Environment *</label>
+                    <select name="environment" class="form-select" required>
+                        {% for value, label in environments %}
+                        <option value="{{ value }}" {% if form.get('environment') == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="col-md-6">
+                    <label class="form-label">Hostname</label>
+                    <input type="text" name="hostname" class="form-control" value="{{ form.get('hostname', '') }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">IP Address</label>
+                    <input type="text" name="ip_address" class="form-control" value="{{ form.get('ip_address', '') }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">Port *</label>
+                    <input type="number" name="port" class="form-control" value="{{ form.get('port', '') }}" required>
+                </div>
+
+                <div class="col-md-6">
+                    <label class="form-label">DB Username *</label>
+                    <input type="text" name="username" class="form-control" value="{{ form.get('username', '') }}" required>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">DB Password {% if server %}<span class="text-muted small">(leave blank to keep current)</span>{% endif %}</label>
+                    <input type="password" name="password" class="form-control" autocomplete="new-password">
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label">Location</label>
+                    <input type="text" name="location" class="form-control" value="{{ form.get('location', '') }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Tags</label>
+                    <input type="text" name="tags" class="form-control" placeholder="comma,separated" value="{{ form.get('tags', '') }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Owner</label>
+                    <input type="text" name="owner" class="form-control" value="{{ form.get('owner', '') }}">
+                </div>
+
+                <div class="col-12">
+                    <label class="form-label">Notes</label>
+                    <textarea name="notes" class="form-control" rows="2">{{ form.get('notes', '') }}</textarea>
+                </div>
+
+                <div class="col-12">
+                    <hr class="my-1">
+                    <div class="small text-muted mb-2 mt-2">
+                        <i class="ti ti-chart-bar" style="font-size:13px" aria-hidden="true"></i>
+                        <strong>PMM integration</strong> — maps this server to a PMM node for live CPU/memory/disk metrics on the dashboard.
+                    </div>
+                    <label class="form-label d-flex align-items-center gap-2">
+                        PMM node name
+                        <span class="badge text-bg-secondary" style="font-size:10px">optional</span>
+                    </label>
+                    <div class="d-flex gap-2">
+                        <input type="text" name="pmm_node_name" id="pmm_node_name" class="form-control"
+                               placeholder="e.g. AcefoneUkhopper"
+                               value="{{ form.get('pmm_node_name', '') }}">
+                        <button type="button" class="btn btn-outline-secondary btn-sm"
+                                onclick="loadPmmNodes()" style="white-space:nowrap">
+                            <i class="ti ti-refresh" style="font-size:13px" aria-hidden="true"></i> Load from PMM
+                        </button>
+                    </div>
+                    <div id="pmm-node-select" style="display:none;margin-top:6px">
+                        <select class="form-select form-select-sm" onchange="document.getElementById('pmm_node_name').value=this.value">
+                            <option value="">— pick a PMM node —</option>
+                        </select>
+                        <div class="small text-muted mt-1">Select from the list above to auto-fill the field.</div>
+                    </div>
+                    <div id="pmm-node-error" class="small text-danger mt-1" style="display:none"></div>
+                </div>
+
+                {% if server %}
+                <div class="col-12">
+                    <div class="form-check">
+                        <input type="checkbox" name="is_active" class="form-check-input" id="isActive"
+                               {% if form.get('is_active', True) %}checked{% endif %}>
+                        <label class="form-check-label" for="isActive">Active</label>
+                    </div>
+                </div>
+                {% endif %}
+            </div>
+
+            <hr>
+            <button type="submit" class="btn btn-primary">Save</button>
+            <a href="{{ url_for('servers.list_servers') }}" class="btn btn-link">Cancel</a>
+        </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function loadPmmNodes() {
+    const errEl  = document.getElementById('pmm-node-error');
+    const selDiv = document.getElementById('pmm-node-select');
+    const sel    = selDiv.querySelector('select');
+    errEl.style.display = 'none';
+    sel.innerHTML = '<option value="">Loading…</option>';
+    selDiv.style.display = 'block';
+
+    fetch('/pmm/api/node-names')
+        .then(r => r.json())
+        .then(d => {
+            if (!d.ok || !d.names || d.names.length === 0) {
+                selDiv.style.display = 'none';
+                errEl.textContent = d.names && d.names.length === 0
+                    ? 'No nodes found in PMM. Is PMM connected?'
+                    : 'PMM not configured. Add PMM_URL and PMM_API_KEY to .env.';
+                errEl.style.display = 'block';
+                return;
+            }
+            sel.innerHTML = '<option value="">— pick a PMM node —</option>';
+            d.names.forEach(n => {
+                const opt = document.createElement('option');
+                opt.value = n; opt.textContent = n;
+                if (n === document.getElementById('pmm_node_name').value) opt.selected = true;
+                sel.appendChild(opt);
+            });
+        })
+        .catch(e => {
+            selDiv.style.display = 'none';
+            errEl.textContent = 'Could not reach PMM API: ' + e.message;
+            errEl.style.display = 'block';
+        });
+}
+</script>
+{% endblock %}

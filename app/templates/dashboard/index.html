@@ -1,0 +1,450 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div id="db-root">
+
+<div class="d-flex align-items-start justify-content-between mb-3">
+  <div>
+    <div class="dba-page-title">Good morning, DBA Admin! 👋</div>
+    <div class="dba-page-sub" id="db-subtitle">Loading your environment status…</div>
+  </div>
+  <div class="d-flex align-items-center gap-2">
+    <div style="font-size:12px;color:var(--dba-text-3);background:var(--dba-bg-card);border:1px solid var(--dba-border);border-radius:6px;padding:4px 10px;display:flex;align-items:center;gap:5px">
+      <i class="ti ti-calendar" style="font-size:13px" aria-hidden="true"></i>
+      <span id="db-date"></span>
+    </div>
+    <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"
+            onclick="dbRefresh()" id="db-refresh-btn">
+      <i class="ti ti-refresh" style="font-size:13px" id="db-refresh-icon" aria-hidden="true"></i>Refresh
+    </button>
+  </div>
+</div>
+
+<div id="db-pmm-banner" class="dba-pmm-banner" style="display:none">
+  <i class="ti ti-alert-triangle" style="font-size:15px" aria-hidden="true"></i>
+  <span id="db-pmm-banner-text">PMM not connected — OS metrics unavailable. Add PMM_URL and PMM_API_KEY to .env to enable live metrics.</span>
+  <a href="#" style="margin-left:auto;font-size:11px;color:var(--dba-amber)">How to connect →</a>
+</div>
+
+<div class="dba-section-label">Server overview</div>
+<div class="row g-2 mb-3" id="db-kpi-row">
+  {% for item in [
+    ('healthy','circle-check','dba-green','Healthy','—'),
+    ('warning','alert-triangle','dba-amber','Warning','—'),
+    ('critical','alert-circle','dba-red','Critical','—'),
+    ('total','server','dba-text-1','Total servers','—'),
+    ('projects','folder','dba-text-1','Projects','—'),
+    ('alerts','bell','dba-purple','Open alerts','—'),
+  ] %}
+  <div class="col">
+    <div class="dba-kpi" id="kpi-{{ item[0] }}">
+      <div class="dba-kpi-label">
+        <i class="ti ti-{{ item[1] }}" style="font-size:12px;color:var(--{{ item[2] }})" aria-hidden="true"></i>
+        {{ item[3] }}
+      </div>
+      <div class="dba-kpi-val" style="color:var(--{{ item[2] }})">{{ item[4] }}</div>
+      <div class="dba-kpi-delta" id="kpi-{{ item[0] }}-delta"></div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="dba-section-label">
+  Risk indicators
+  <span id="db-risk-label" style="font-size:10px;color:var(--dba-amber);background:var(--dba-amber-bg);padding:1px 7px;border-radius:3px;letter-spacing:0"></span>
+</div>
+<div class="row g-2 mb-3">
+  {% for item in [
+    ('replica-lag','activity-heartbeat','dba-red','Worst replica lag','—','—'),
+    ('autoincrement','arrows-maximize','dba-red','Auto-inc danger','—','tables >85% of INT max'),
+    ('conn-sat','plug-connected','dba-amber','Connection saturation','—','—'),
+    ('deadlocks','bolt','dba-amber','Deadlocks / hr','—','—'),
+    ('slow-hr','clock-exclamation','dba-amber','Slow queries / hr','—','—'),
+    ('failed-logins','shield-lock','dba-text-3','Failed logins / hr','—','—'),
+  ] %}
+  <div class="col">
+    <div class="dba-kpi" id="risk-{{ item[0] }}">
+      <div class="dba-kpi-label">
+        <i class="ti ti-{{ item[1] }}" style="font-size:12px;color:var(--{{ item[2] }})" aria-hidden="true"></i>
+        {{ item[3] }}
+      </div>
+      <div class="dba-kpi-val" style="color:var(--{{ item[2] }})">{{ item[4] }}</div>
+      <div class="dba-kpi-delta" id="risk-{{ item[0] }}-delta">{{ item[5] }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="dba-section-label">Health overview</div>
+<div class="row g-2 mb-3">
+  <div class="col-md-3">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">Overall health <span class="dba-metric-sub" id="oh-total"></span></div>
+      <div class="d-flex align-items-center gap-3">
+        <svg width="72" height="72" viewBox="0 0 80 80" id="oh-donut" role="img" aria-label="Overall server health donut chart">
+          <circle r="30" cx="40" cy="40" fill="none" stroke="#21262d" stroke-width="9"/>
+          <circle r="30" cx="40" cy="40" fill="none" stroke="#3fb950" stroke-width="9" id="oh-healthy-arc" stroke-dasharray="0 188.5" stroke-dashoffset="188.5" transform="rotate(-90 40 40)"/>
+          <circle r="30" cx="40" cy="40" fill="none" stroke="#e3b341" stroke-width="9" id="oh-warning-arc" stroke-dasharray="0 188.5" stroke-dashoffset="188.5" transform="rotate(-90 40 40)"/>
+          <circle r="30" cx="40" cy="40" fill="none" stroke="#f85149" stroke-width="9" id="oh-critical-arc" stroke-dasharray="0 188.5" stroke-dashoffset="188.5" transform="rotate(-90 40 40)"/>
+          <text x="40" y="37" text-anchor="middle" font-size="14" font-weight="500" fill="#e6edf3" id="oh-center-val">—</text>
+          <text x="40" y="50" text-anchor="middle" font-size="9" fill="#8b949e">servers</text>
+        </svg>
+        <div style="flex:1">
+          <div class="dba-bar-row" style="margin-bottom:5px"><span style="font-size:10px;color:#8b949e;display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:#3fb950;display:inline-block"></span>Healthy</span><span id="oh-h-val" class="ms-auto" style="font-size:10px;font-weight:500;color:#c9d1d9">—</span></div>
+          <div class="dba-bar-row" style="margin-bottom:5px"><span style="font-size:10px;color:#8b949e;display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:#e3b341;display:inline-block"></span>Warning</span><span id="oh-w-val" class="ms-auto" style="font-size:10px;font-weight:500;color:#c9d1d9">—</span></div>
+          <div class="dba-bar-row"><span style="font-size:10px;color:#8b949e;display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:#f85149;display:inline-block"></span>Critical</span><span id="oh-c-val" class="ms-auto" style="font-size:10px;font-weight:500;color:#c9d1d9">—</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">Server types <span class="dba-metric-sub">by engine</span></div>
+      <div id="engine-bars">
+        {% for engine, color in [('MySQL','#388bfd'),('PostgreSQL','#a371f7'),('MongoDB','#3fb950'),('MariaDB','#e3b341')] %}
+        <div class="dba-bar-row">
+          <div class="dba-bar-label">{{ engine }}</div>
+          <div class="dba-bar-track"><div class="dba-bar-fill" id="eng-{{ engine|lower }}" style="width:0%;background:{{ color }}"></div></div>
+          <div class="dba-bar-val" id="eng-{{ engine|lower }}-val">0</div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">Connection saturation <span class="dba-metric-sub">top servers</span></div>
+      <div id="conn-sat-bars">
+        <div style="font-size:11px;color:var(--dba-text-4);font-style:italic">Loading…</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">Storage usage <span class="dba-metric-sub">per server</span></div>
+      <div id="storage-bars">
+        <div style="font-size:11px;color:var(--dba-text-4);font-style:italic">Loading…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="dba-section-label">Performance (last 24h)</div>
+<div class="row g-2 mb-3">
+  {% for chart in [('cpu','CPU usage %','#388bfd'),('memory','Memory usage %','#a371f7'),('slow_queries','Slow queries / hr','#e3b341'),('connections','Connections','#3fb950')] %}
+  <div class="col-md-3">
+    <div class="dba-metric-card" style="padding:9px 11px">
+      <div class="dba-metric-title" style="margin-bottom:3px">
+        {{ chart[1] }}
+        <span class="dba-metric-sub" id="avg-{{ chart[0] }}"></span>
+      </div>
+      <div style="position:relative;height:52px">
+        <canvas id="chart-{{ chart[0] }}" style="width:100%;height:52px"></canvas>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;color:var(--dba-text-4);margin-top:3px">
+        <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>now</span>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="dba-section-label">Immediate attention</div>
+<div class="row g-2">
+  <div class="col-md-4">
+    <div class="dba-metric-card">
+      <div class="dba-metric-title">Critical alerts <a href="{{ url_for('health.index') }}" class="dba-smore">View all →</a></div>
+      <div id="db-alerts-list"><div style="font-size:11px;color:var(--dba-text-4);font-style:italic">Loading…</div></div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="dba-metric-card">
+      <div class="dba-metric-title">Long running queries <a href="{{ url_for('query_monitor.index') }}" class="dba-smore">View →</a></div>
+      <div id="db-lq-list"><div style="font-size:11px;color:var(--dba-text-4);font-style:italic">No data — check Runtime Queries module.</div></div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="dba-metric-card">
+      <div class="dba-metric-title">Replica lag <a href="{{ url_for('replication.index') }}" class="dba-smore">Replication →</a></div>
+      <div id="db-lag-list"><div style="font-size:11px;color:var(--dba-text-4);font-style:italic">Loading…</div></div>
+    </div>
+  </div>
+</div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>
+const CIRC = 188.5;
+const charts = {};
+let autoRefreshTimer = null;
+
+// ── Utilities ──────────────────────────────────────────────────────
+function setText(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+function setHtml(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = val;
+}
+
+// ── Date ───────────────────────────────────────────────────────────
+(function setDate() {
+  const d = new Date();
+  const opts = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+  setText('db-date', d.toLocaleDateString('en-US', opts) + ' · ' +
+    d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }));
+})();
+
+// ── Donut helper ───────────────────────────────────────────────────
+function updateDonut(healthy, warning, critical) {
+  const total = healthy + warning + critical;
+  if (!total) return;
+  const c = CIRC;
+  const hp = healthy / total, wp = warning / total, cp = critical / total;
+  const hl = hp * c, wl = wp * c, cl = cp * c;
+  const el_h = document.getElementById('oh-healthy-arc');
+  const el_w = document.getElementById('oh-warning-arc');
+  const el_c = document.getElementById('oh-critical-arc');
+  if (el_h) { el_h.setAttribute('stroke-dasharray', hl + ' ' + c); el_h.setAttribute('stroke-dashoffset', c); }
+  if (el_w) { el_w.setAttribute('stroke-dasharray', wl + ' ' + c); el_w.setAttribute('stroke-dashoffset', c * (1 - hp)); }
+  if (el_c) { el_c.setAttribute('stroke-dasharray', cl + ' ' + c); el_c.setAttribute('stroke-dashoffset', c * (1 - hp - wp)); }
+  setText('oh-center-val', total);
+  setText('oh-h-val', `${healthy} (${Math.round(hp*100)}%)`);
+  setText('oh-w-val', `${warning} (${Math.round(wp*100)}%)`);
+  setText('oh-c-val', `${critical} (${Math.round(cp*100)}%)`);
+  setText('oh-total', `${total} servers`);
+}
+
+// ── Sparkline chart ────────────────────────────────────────────────
+function buildChart(id, color) {
+  const ctx = document.getElementById('chart-' + id);
+  if (!ctx) return;
+  charts[id] = new Chart(ctx, {
+    type: 'line',
+    data: { labels: [], datasets: [{
+      data: [], borderColor: color, borderWidth: 1.5,
+      fill: true,
+      backgroundColor: color.replace(')', ', 0.07)').replace('rgb', 'rgba'),
+      pointRadius: 0, tension: 0.4,
+    }]},
+    options: {
+      responsive: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      scales: {
+        x: { display: false },
+        y: { display: false, min: 0 },
+      },
+    }
+  });
+}
+['cpu','memory','slow_queries','connections'].forEach(id => {
+  buildChart(id, id === 'cpu' ? '#388bfd' : id === 'memory' ? '#a371f7' : id === 'slow_queries' ? '#e3b341' : '#3fb950');
+});
+
+function updateChart(id, series) {
+  const c = charts[id];
+  if (!c || !series || !series.length) return;
+  c.data.labels = series.map(p => '');
+  c.data.datasets[0].data = series.map(p => Math.round(p[1]));
+  c.update('none');
+  const avg = Math.round(series.reduce((a, p) => a + p[1], 0) / series.length);
+  setText('avg-' + id, 'Avg: ' + avg + (id.includes('connections') ? '' : '%'));
+}
+
+// ── Server counts from our own DB (always available, no PMM needed) ─
+async function loadServerCounts() {
+  try {
+    const r = await fetch('/api/server-counts');
+    const d = await r.json();
+    setText('kpi-healthy', d.healthy ?? '—');
+    setText('kpi-warning', d.warning ?? '—');
+    setText('kpi-critical', d.critical ?? '—');
+    setText('kpi-total', d.total ?? '—');
+    setText('kpi-projects', d.projects ?? '—');
+    updateDonut(d.healthy || 0, d.warning || 0, d.critical || 0);
+    // Engine breakdown
+    const engines = d.engines || {};
+    const total = d.total || 1;
+    ['mysql','postgresql','mongodb','mariadb'].forEach(e => {
+      const cnt = engines[e] || 0;
+      const bar = document.getElementById('eng-' + e);
+      const val = document.getElementById('eng-' + e + '-val');
+      if (bar) bar.style.width = Math.round(cnt / total * 100) + '%';
+      if (val) val.textContent = cnt;
+    });
+    // Subtitle
+    const issues = (d.warning || 0) + (d.critical || 0);
+    setText('db-subtitle', issues > 0
+      ? `${d.total} servers monitored — ${issues} server(s) need attention.`
+      : `${d.total} servers monitored — all systems healthy.`);
+  } catch(e) {
+    console.error('Server counts failed:', e);
+    setText('db-subtitle', 'Could not load server inventory. Check browser console.');
+  }
+}
+
+// ── PMM metrics ────────────────────────────────────────────────────
+async function loadPmmMetrics() {
+  try {
+    const r = await fetch('/pmm/api/metrics');
+    const d = await r.json();
+
+    const banner = document.getElementById('db-pmm-banner');
+    if (!d.pmm_connected) {
+      if (banner) banner.style.display = 'flex';
+      return;
+    }
+    if (banner) banner.style.display = 'none';
+
+    const s = d.summary || {};
+
+    // Risk KPIs
+    // Risk KPIs — write into the value element, never the card itself
+    function setKpiVal(cardId, val, color, deltaText) {
+      const card = document.getElementById(cardId);
+      if (!card) return;
+      const valEl = card.querySelector('.dba-kpi-val');
+      if (valEl) {
+        valEl.textContent = val;
+        if (color) valEl.style.color = color;
+      }
+      if (deltaText !== undefined) {
+        const deltaEl = card.querySelector('.dba-kpi-delta');
+        if (deltaEl) deltaEl.textContent = deltaText;
+      }
+    }
+
+    const lag = s.max_replica_lag_sec;
+    if (lag !== undefined) {
+      const lagStr = lag >= 60 ? Math.floor(lag/60)+'m '+(lag%60)+'s' : lag+'s';
+      const lagColor = lag > 30 ? 'var(--dba-red)' : lag > 5 ? 'var(--dba-amber)' : 'var(--dba-green)';
+      setKpiVal('risk-replica-lag', lagStr, lagColor, s.max_lag_node || '');
+    }
+    if (s.max_connection_pct !== undefined) {
+      const cp = Math.round(s.max_connection_pct);
+      const cpColor = cp >= 90 ? 'var(--dba-red)' : cp >= 70 ? 'var(--dba-amber)' : 'var(--dba-green)';
+      setKpiVal('risk-conn-sat', cp + '%', cpColor, s.max_conn_node || 'max across MySQL servers');
+    }
+    if (s.deadlocks_per_hr !== undefined) {
+      setKpiVal('risk-deadlocks', s.deadlocks_per_hr,
+        s.deadlocks_per_hr > 10 ? 'var(--dba-red)' : s.deadlocks_per_hr > 0 ? 'var(--dba-amber)' : 'var(--dba-green)');
+    }
+    if (s.slow_queries_per_hr !== undefined) {
+      setKpiVal('risk-slow-hr', s.slow_queries_per_hr.toLocaleString(),
+        s.slow_queries_per_hr > 500 ? 'var(--dba-amber)' : undefined);
+    }
+
+    // Connection saturation bars
+    const connBars = d.connection_saturation || [];
+    if (connBars.length) {
+      const html = connBars.slice(0, 5).map(n => {
+        const color = n.connection_pct >= 90 ? '#f85149' : n.connection_pct >= 70 ? '#e3b341' : '#388bfd';
+        return `<div class="dba-bar-row">
+          <div class="dba-bar-label">${n.node_name.split('.')[0]}</div>
+          <div class="dba-bar-track"><div class="dba-bar-fill" style="width:${n.connection_pct}%;background:${color}"></div></div>
+          <div class="dba-bar-val" style="color:${color}">${Math.round(n.connection_pct)}%</div>
+        </div>`;
+      }).join('');
+      setHtml('conn-sat-bars', html);
+    }
+
+    // Storage bars
+    const storBars = d.storage || [];
+    if (storBars.length) {
+      const html = storBars.slice(0, 5).map(n => {
+        const color = n.used_pct >= 90 ? '#f85149' : n.used_pct >= 80 ? '#e3b341' : '#3fb950';
+        return `<div class="dba-bar-row">
+          <div class="dba-bar-label">${n.node_name.split('.')[0]}</div>
+          <div class="dba-bar-track"><div class="dba-bar-fill" style="width:${n.used_pct}%;background:${color}"></div></div>
+          <div class="dba-bar-val" style="color:${color}">${Math.round(n.used_pct)}%</div>
+        </div>`;
+      }).join('');
+      setHtml('storage-bars', html);
+    }
+
+    // Replica lag list
+    const lags = d.replica_lags || [];
+    if (lags.length) {
+      const html = lags.slice(0, 5).map(l => {
+        const color = l.lag_sec > 30 ? 'var(--dba-red)' : l.lag_sec > 5 ? 'var(--dba-amber)' : 'var(--dba-green)';
+        const lagStr = l.lag_sec >= 60 ? Math.floor(l.lag_sec/60)+'m '+(l.lag_sec%60)+'s' : l.lag_sec+'s';
+        return `<div class="dba-risk-item">
+          <div class="dba-risk-icon" style="background:var(--dba-blue-bg)">
+            <i class="ti ti-git-branch" style="font-size:11px;color:var(--dba-blue)" aria-hidden="true"></i>
+          </div>
+          <div><div class="dba-risk-name">${l.node_name}</div></div>
+          <span style="font-size:11px;font-weight:500;color:${color}">${lagStr} behind</span>
+        </div>`;
+      }).join('');
+      setHtml('db-lag-list', html);
+    } else {
+      setHtml('db-lag-list', '<div style="font-size:11px;color:var(--dba-green);display:flex;align-items:center;gap:5px"><i class="ti ti-circle-check" aria-hidden="true"></i> All replicas in sync</div>');
+    }
+
+    // Time-series charts
+    const ts = d.timeseries || {};
+    if (ts.cpu)          updateChart('cpu', ts.cpu);
+    if (ts.memory)       updateChart('memory', ts.memory);
+    if (ts.slow_queries) updateChart('slow_queries', ts.slow_queries);
+    if (ts.connections)  updateChart('connections', ts.connections);
+
+  } catch(e) {
+    // Log the real error for debugging — don't show "unreachable" banner
+    // when the issue might be a JS rendering error, not a connectivity issue
+    console.error('PMM metrics render error:', e);
+    // Only show banner if we haven't confirmed connectivity yet
+    const banner = document.getElementById('db-pmm-banner');
+    if (banner && banner.style.display === 'none') {
+      // PMM was connected but something failed rendering — show softer message
+      const txt = document.getElementById('db-pmm-banner-text');
+      if (txt) txt.textContent = 'PMM connected but some metrics failed to load. Check browser console for details.';
+      banner.style.background = 'rgba(56,139,253,0.1)';
+      banner.style.borderColor = 'rgba(56,139,253,0.3)';
+      banner.style.color = 'var(--dba-blue)';
+      banner.style.display = 'flex';
+    }
+  }
+}
+
+// ── Alerts placeholder (from server health checks) ─────────────────
+function loadAlerts() {
+  const alerts = [
+    { name: 'Check individual servers', sub: 'Use Health module for per-server status', sev: 'info' },
+  ];
+  const html = alerts.map(a => `
+    <div class="dba-risk-item">
+      <div class="dba-risk-icon" style="background:var(--dba-blue-bg)">
+        <i class="ti ti-info-circle" style="font-size:11px;color:var(--dba-blue)" aria-hidden="true"></i>
+      </div>
+      <div><div class="dba-risk-name">${a.name}</div><div class="dba-risk-sub">${a.sub}</div></div>
+    </div>`).join('');
+  setHtml('db-alerts-list', html);
+  setHtml('db-lq-list', `
+    <div style="font-size:11px;color:var(--dba-text-4);padding:6px 0">
+      Long running queries are checked on demand. <a href="/query-monitor/" style="color:var(--dba-blue)">Open Runtime Queries →</a>
+    </div>`);
+}
+
+// ── Refresh ────────────────────────────────────────────────────────
+function dbRefresh() {
+  const icon = document.getElementById('db-refresh-icon');
+  if (icon) icon.style.transition = 'transform .6s';
+  fetch('/pmm/api/clear-cache', { method: 'POST' });
+  Promise.all([loadServerCounts(), loadPmmMetrics()]).then(() => {
+    if (icon) { icon.style.transform = 'rotate(360deg)'; setTimeout(() => { icon.style.transform = ''; icon.style.transition = ''; }, 700); }
+  });
+}
+
+// ── Init ───────────────────────────────────────────────────────────
+loadServerCounts();
+loadPmmMetrics();
+loadAlerts();
+// Auto-refresh every 60s
+autoRefreshTimer = setInterval(dbRefresh, 60000);
+</script>
+{% endblock %}

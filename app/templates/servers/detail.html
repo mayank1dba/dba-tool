@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }} — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div id="sd-wrap">
+
+<!-- ── HEADER ── -->
+<div class="sd-hd">
+  <div style="display:flex;align-items:center;gap:10px;min-width:0">
+    <a href="{{ url_for('servers.list_servers') }}" class="sd-back-btn" title="Back to servers">
+      <i class="ti ti-arrow-left" aria-hidden="true"></i>
+    </a>
+    {% set eng = server.db_type.value|lower %}
+    <div class="sd-eng-badge {% if 'mysql' in eng or 'maria' in eng %}sd-eng-my{% elif eng == 'mongodb' %}sd-eng-mo{% else %}sd-eng-pg{% endif %}">
+      {{ 'My' if 'mysql' in eng or 'maria' in eng else 'Mo' if eng == 'mongodb' else 'Pg' }}
+    </div>
+    <div style="min-width:0">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="sd-server-name">{{ server.name }}</span>
+        <span id="sd-health-badge" class="sd-health-badge sd-health-loading">● Checking…</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:3px">
+        <span class="sd-info-tag sd-engine-tag">{{ server.db_type.value }}</span>
+        <span class="sd-info-tag">{{ server.role.value }}</span>
+        <span class="sd-info-tag" id="sd-os-tag">{{ server.hostname or server.ip_address }}:{{ server.port }}</span>
+        <span class="sd-info-tag sd-env-{{ server.environment.value|lower }}">{{ server.environment.value }}</span>
+        <span class="sd-info-tag">{{ server.project.name }}</span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
+    <span id="sd-last-check" style="font-size:11px;color:var(--dba-text-4)">—</span>
+    <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dba-text-4);cursor:pointer">
+      <input type="checkbox" id="sd-auto-refresh" checked style="width:14px;height:14px">
+      Auto refresh 15s
+    </label>
+    <button class="btn btn-primary btn-sm" onclick="sdRefresh()" id="sd-refresh-btn">
+      <i class="ti ti-refresh" aria-hidden="true"></i> Refresh
+    </button>
+  </div>
+</div>
+
+<!-- ── TABS ── -->
+<div class="sd-tabs-bar" id="sd-tabs">
+  <button class="sd-tab active" data-tab="overview">Overview</button>
+  <button class="sd-tab" data-tab="replication">Replication</button>
+  <button class="sd-tab" data-tab="storage">Storage</button>
+  <button class="sd-tab" data-tab="processes">Processes</button>
+  <button class="sd-tab" data-tab="variables">Variables</button>
+  <button class="sd-tab" data-tab="alerts">Alerts</button>
+</div>
+
+<!-- ── SERVER SUMMARY STRIP ── -->
+<div class="sd-strip" id="sd-strip">
+  <div class="sd-strip-item"><div class="sd-strip-lbl">Uptime</div><div class="sd-strip-val" id="sd-s-uptime">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">CPU model</div><div class="sd-strip-val" id="sd-s-cpu">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">vCPUs</div><div class="sd-strip-val" id="sd-s-vcpus">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">RAM</div><div class="sd-strip-val" id="sd-s-ram">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">OS</div><div class="sd-strip-val" id="sd-s-os">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">Version</div><div class="sd-strip-val" id="sd-s-ver">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">Server ID</div><div class="sd-strip-val" id="sd-s-sid">—</div></div>
+  <div class="sd-strip-item"><div class="sd-strip-lbl">Response</div><div class="sd-strip-val" id="sd-s-resp">—</div></div>
+</div>
+
+<!-- ── TAB PANELS ── -->
+<div style="display:flex;align-items:center;justify-content:space-between;
+        padding:6px 20px;background:var(--dba-bg-card);border-bottom:1px solid var(--dba-border)">
+  <div id="sd-time-range-bar" style="display:flex;gap:4px"></div>
+  <div style="font-size:10px;color:var(--dba-text-4)">Time range applies to all charts</div>
+</div>
+<div class="sd-body">
+
+  <!-- OVERVIEW -->
+  <div id="tab-overview" class="sd-panel">
+    <!-- Shared host note — shown only for Docker/multi-service servers -->
+    <div id="sd-shared-host-note" style="display:none;align-items:center;gap:6px;
+         padding:6px 10px;margin-bottom:8px;border-radius:7px;
+         background:var(--dba-amber-bg);color:var(--dba-amber);font-size:11px">
+      <i class="ti ti-info-circle" style="font-size:13px;flex-shrink:0" aria-hidden="true"></i>
+      <span></span>
+    </div>
+    <div class="sd-section-label"><i class="ti ti-heart-rate-monitor" aria-hidden="true"></i>Health overview
+      <span class="sd-src-badge">PMM + DB direct</span>
+    </div>
+    <div class="sd-health-row">
+      <!-- Donut -->
+      <div class="sd-card sd-donut-wrap">
+        <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:6px">Health score</div>
+        <canvas id="sd-donut" width="90" height="90"></canvas>
+        <div style="margin-top:8px;width:100%">
+          <div class="sd-dc-row"><span style="color:var(--dba-green)">● Healthy</span><span id="sd-hc-ok">—</span></div>
+          <div class="sd-dc-row"><span style="color:var(--dba-amber)">● Warning</span><span id="sd-hc-wn">—</span></div>
+          <div class="sd-dc-row"><span style="color:var(--dba-red)">● Critical</span><span id="sd-hc-dn">—</span></div>
+        </div>
+      </div>
+      <!-- CPU chart -->
+      <div class="sd-card sd-chart-card">
+        <div class="sd-chart-head"><span class="sd-chart-title"><i class="ti ti-cpu" aria-hidden="true"></i> CPU</span><span id="sd-cpu-avg" class="sd-chart-avg"></span></div>
+        <div id="sd-cpu-val" class="sd-chart-big" style="color:var(--dba-blue)">—</div>
+        <canvas id="sd-cpu-spark" class="sd-spark" height="44" style="width:100%;height:44px;display:block;max-height:44px"></canvas>
+        <div id="sd-cpu-spark-svg" style="width:100%;height:44px;display:block"></div>
+        <div id="sd-cpu-breakdown-legend" style="display:flex;gap:10px;margin-top:3px;font-size:10px;flex-wrap:wrap"></div>
+        <div id="sd-cpu-spark-stats" style="font-size:10px;color:var(--dba-text-4);margin-top:2px"></div>
+        <div class="sd-src-note">PMM · node_cpu_seconds_total</div>
+      </div>
+      <!-- Memory chart -->
+      <div class="sd-card sd-chart-card">
+        <div class="sd-chart-head"><span class="sd-chart-title"><i class="ti ti-chart-area" aria-hidden="true"></i> Memory</span><span id="sd-mem-avg" class="sd-chart-avg"></span></div>
+        <div id="sd-mem-val" class="sd-chart-big" style="color:var(--dba-amber)">—</div>
+        <canvas id="sd-mem-spark" class="sd-spark" height="44" style="width:100%;height:44px;display:block;max-height:44px"></canvas>
+        <div id="sd-mem-spark-svg" style="width:100%;height:44px;display:block"></div>
+        <div id="sd-mem-spark-stats" style="font-size:10px;color:var(--dba-text-4);margin-top:2px"></div>
+        <div id="sd-mem-src" style="font-size:10px;color:var(--dba-text-4);margin-top:1px">PMM · node_memory / process_resident</div>
+        <div class="sd-src-note">PMM · node_memory_MemAvailable</div>
+      </div>
+      <!-- Load avg chart -->
+      <div class="sd-card sd-chart-card">
+        <div class="sd-chart-head"><span class="sd-chart-title"><i class="ti ti-activity" aria-hidden="true"></i> Load avg</span><span id="sd-load-avg" class="sd-chart-avg"></span></div>
+        <div id="sd-load-val" class="sd-chart-big" style="color:var(--dba-green)">—</div>
+        <canvas id="sd-load-spark" class="sd-spark" height="44" style="width:100%;height:44px;display:block;max-height:44px"></canvas>
+        <div id="sd-load-spark-svg" style="width:100%;height:44px;display:block"></div>
+        <div id="sd-load-spark-stats" style="font-size:10px;color:var(--dba-text-4);margin-top:2px"></div>
+        <div id="sd-cpu-src" style="font-size:10px;color:var(--dba-text-4);margin-top:1px">PMM · node_load1</div>
+        <div class="sd-src-note">PMM · node_load1</div>
+      </div>
+    </div>
+
+    <!-- KPI chips -->
+    <div class="sd-krow" id="sd-krow">
+      <div class="sd-kpi"><div class="sd-kl">Connections</div><div class="sd-kv" id="kv-conn">—</div><div class="sd-ks" id="ks-conn">—</div></div>
+      <div class="sd-kpi"><div class="sd-kl">QPS</div><div class="sd-kv" id="kv-qps">—</div><div class="sd-ks">queries / sec</div></div>
+      <div class="sd-kpi"><div class="sd-kl">Active threads</div><div class="sd-kv" id="kv-threads">—</div><div class="sd-ks" id="ks-threads">—</div></div>
+      <div class="sd-kpi"><div class="sd-kl" id="kl-bp">Buffer pool hit</div><div class="sd-kv" id="kv-bp">—</div><div class="sd-ks">warn &lt;95%</div></div>
+      <div class="sd-kpi"><div class="sd-kl">Replication lag</div><div class="sd-kv" id="kv-lag">—</div><div class="sd-ks" id="ks-lag">—</div></div>
+    </div>
+
+    <!-- I/O charts -->
+    <div class="sd-g2" style="margin-bottom:10px">
+      <div class="sd-card sd-chart-card">
+        <div class="sd-chart-head"><span class="sd-chart-title"><i class="ti ti-database" aria-hidden="true"></i> Storage I/O (IOPS)</span><span style="font-size:10px;color:var(--dba-text-4)">PMM</span></div>
+        <canvas id="sd-iops-spark" style="width:100%;height:55px"></canvas>
+        <div id="sd-iops-legend" style="display:flex;gap:12px;margin-top:4px;font-size:10px"></div>
+        <div id="sd-iops-stats" style="font-size:10px;color:var(--dba-text-4);margin-top:2px"></div>
+      </div>
+      <div class="sd-card sd-chart-card">
+        <div class="sd-chart-head"><span class="sd-chart-title"><i class="ti ti-network" aria-hidden="true"></i> Network I/O (Mbps)</span><span style="font-size:10px;color:var(--dba-text-4)">PMM</span></div>
+        <canvas id="sd-net-spark" style="width:100%;height:55px"></canvas>
+        <div id="sd-net-legend" style="display:flex;gap:12px;margin-top:4px;font-size:10px"></div>
+        <div id="sd-net-stats" style="font-size:10px;color:var(--dba-text-4);margin-top:2px"></div>
+      </div>
+    </div>
+
+    <!-- DB I/O — DB direct, 2-reading measurement -->
+    <div id="sd-db-io-section" style="margin-bottom:10px">
+      <div class="sd-section-label">
+        <i class="ti ti-database" aria-hidden="true"></i>Database I/O
+        <span class="sd-src-badge">DB direct · 2s measurement</span>
+      </div>
+      <div class="sd-g4" id="sd-dbio-chips"></div>
+    </div>
+
+    <!-- Storage + DB Health -->
+    <div class="sd-g2" style="margin-bottom:10px">
+      <div class="sd-card">
+        <div class="sd-box-head">Storage overview <span class="sd-src-badge">PMM · node_filesystem</span></div>
+        <div id="sd-disk-content"><div class="sd-loading">No PMM node mapped — configure in Servers → Edit</div></div>
+      </div>
+      <div class="sd-card">
+        <div class="sd-box-head">Database health <span class="sd-src-badge">DB direct</span></div>
+        <div id="sd-dbhealth-content"><div class="sd-loading">Checking…</div></div>
+      </div>
+    </div>
+
+    <!-- Replication + Processes -->
+    <div class="sd-g2" style="margin-bottom:10px">
+      <div class="sd-card">
+        <div class="sd-box-head">Replication summary <span class="sd-src-badge">DB direct</span></div>
+        <div id="sd-repl-content"><div class="sd-loading">Checking…</div></div>
+      </div>
+      <div class="sd-card">
+        <div class="sd-box-head">Top processes <span class="sd-src-badge">DB direct · processlist</span></div>
+        <div id="sd-proc-content"><div class="sd-loading">Checking…</div></div>
+      </div>
+    </div>
+
+    <!-- Bottom row: system info + mysql info + resource limits + health checks -->
+    <div class="sd-g4" style="margin-bottom:10px">
+      <div class="sd-card">
+        <div class="sd-box-head">System info <span class="sd-src-badge">PMM</span></div>
+        <div id="sd-sysinfo-content"><div class="sd-loading">—</div></div>
+      </div>
+      <div class="sd-card">
+        <div class="sd-box-head">DB info <span class="sd-src-badge">DB direct</span></div>
+        <div id="sd-dbinfo-content"><div class="sd-loading">—</div></div>
+      </div>
+      <div class="sd-card">
+        <div class="sd-box-head">Resource limits <span class="sd-src-badge">DB direct</span></div>
+        <div id="sd-limits-content"><div class="sd-loading">—</div></div>
+      </div>
+      <div class="sd-card">
+        <div class="sd-box-head">Health checks <span class="sd-src-badge">DB direct</span></div>
+        <div id="sd-hclist-content"><div class="sd-loading">—</div></div>
+      </div>
+    </div>
+
+    <!-- Alerts -->
+    <div class="sd-g2">
+      <div class="sd-card">
+        <div class="sd-box-head">Recent alerts</div>
+        <div id="sd-alerts-content"><div class="sd-loading">—</div></div>
+      </div>
+      <div class="sd-card">
+        <div class="sd-box-head" style="color:var(--dba-text-4)">Quick actions
+          <span style="font-size:9px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--dba-text-4)">Coming soon</span>
+        </div>
+        <div class="sd-qa-grid">
+          <div class="sd-qa-btn disabled" title="Coming soon"><i class="ti ti-refresh" aria-hidden="true"></i><span>Restart</span></div>
+          <div class="sd-qa-btn disabled" title="Coming soon"><i class="ti ti-player-stop" aria-hidden="true"></i><span>Stop</span></div>
+          <div class="sd-qa-btn disabled" title="Coming soon"><i class="ti ti-ban" aria-hidden="true"></i><span>Kill query</span></div>
+          <div class="sd-qa-btn disabled" title="Coming soon"><i class="ti ti-file-shredder" aria-hidden="true"></i><span>Flush logs</span></div>
+          <div class="sd-qa-btn disabled" title="Coming soon"><i class="ti ti-file-text" aria-hidden="true"></i><span>View logs</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- REPLICATION tab -->
+  <div id="tab-replication" class="sd-panel" style="display:none">
+    <div class="sd-card">
+      <div class="sd-box-head">Replication detail <span class="sd-src-badge">DB direct</span></div>
+      <div id="sd-repl-full"><div class="sd-loading">Load the Overview tab first, or click Refresh.</div></div>
+    </div>
+  </div>
+
+  <!-- STORAGE tab -->
+  <div id="tab-storage" class="sd-panel" style="display:none">
+    <div class="sd-card">
+      <div class="sd-box-head">Disk mount points <span class="sd-src-badge">PMM · node_filesystem</span></div>
+      <div id="sd-storage-full"><div class="sd-loading">—</div></div>
+    </div>
+  </div>
+
+  <!-- PROCESSES tab -->
+  <div id="tab-processes" class="sd-panel" style="display:none">
+    <div class="sd-card">
+      <div class="sd-box-head">Active processes <span class="sd-src-badge">DB direct · processlist</span></div>
+      <div id="sd-proc-full"><div class="sd-loading">—</div></div>
+    </div>
+  </div>
+
+  <!-- VARIABLES tab -->
+  <div id="tab-variables" class="sd-panel" style="display:none">
+    <div class="sd-card">
+      <div class="sd-box-head">Key variables <span class="sd-src-badge">DB direct</span></div>
+      <div id="sd-vars-content"><div class="sd-loading">—</div></div>
+    </div>
+  </div>
+
+  <!-- ALERTS tab -->
+  <div id="tab-alerts" class="sd-panel" style="display:none">
+    <div class="sd-card">
+      <div class="sd-box-head">Alerts</div>
+      <div id="sd-alerts-full"><div class="sd-loading">—</div></div>
+    </div>
+  </div>
+
+</div><!-- sd-body -->
+</div><!-- sd-wrap -->
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='js/server_detail.js') }}?v=1"></script>
+<script>
+  const SD_SERVER_ID = {{ server.id }};
+  const SD_ENGINE    = "{{ server.db_type.value|lower }}";
+  document.addEventListener('DOMContentLoaded', () => sdInit(SD_SERVER_ID, SD_ENGINE));
+</script>
+{% endblock %}

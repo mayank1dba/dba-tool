@@ -1,0 +1,118 @@
+"""
+DBA Operations Tool - Application Factory
+"""
+
+import logging
+import os
+from logging.handlers import RotatingFileHandler
+
+from flask import Flask
+
+from app.config import get_config
+from app.extensions import db
+
+
+def create_app(config_name: str | None = None) -> Flask:
+    app = Flask(__name__, instance_relative_config=False)
+
+    config_object = get_config(config_name)
+    app.config.from_object(config_object)
+
+    _configure_logging(app)
+
+    # Extensions
+    db.init_app(app)
+
+    # Auth (Flask-Login)
+    from app.auth import init_auth, auth_bp
+    init_auth(app)
+    app.register_blueprint(auth_bp)
+
+    # Blueprints
+    _register_blueprints(app)
+
+    # Error handlers
+    _register_error_handlers(app)
+
+    @app.shell_context_processor
+    def make_shell_context():
+        from app.models.project import Project
+        from app.models.server import Server
+        from app.models.tool_user import ToolUser
+        return {"db": db, "Project": Project, "Server": Server, "ToolUser": ToolUser}
+
+    app.logger.info("DBA Operations Tool started in '%s' mode", app.config.get("ENV_NAME"))
+
+    # Background scheduler
+    from app.scheduler import init_scheduler
+    init_scheduler(app)
+
+    return app
+
+
+def _configure_logging(app: Flask) -> None:
+    log_dir = app.config["LOG_DIR"]
+    os.makedirs(log_dir, exist_ok=True)
+    log_level = getattr(logging, app.config.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
+    formatter = logging.Formatter(
+        "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    file_handler = RotatingFileHandler(
+        os.path.join(log_dir, "dba_tool.log"), maxBytes=5 * 1024 * 1024, backupCount=5)
+    file_handler.setFormatter(formatter)
+    file_handler.setLevel(log_level)
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    console_handler.setLevel(log_level)
+    app.logger.handlers.clear()
+    app.logger.addHandler(file_handler)
+    app.logger.addHandler(console_handler)
+    app.logger.setLevel(log_level)
+    if log_level != logging.DEBUG:
+        logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+
+
+def _register_blueprints(app: Flask) -> None:
+    from app.modules.dashboard.routes   import dashboard_bp
+    from app.modules.health.routes      import health_bp
+    from app.modules.pmm.routes         import pmm_bp
+    from app.modules.projects.routes    import projects_bp
+    from app.modules.query_monitor.routes import query_monitor_bp
+    from app.modules.replication.routes import replication_bp
+    from app.modules.servers.routes     import servers_bp
+    from app.modules.slow_log.routes    import slow_log_bp
+    from app.modules.log_analyzer.routes import log_analyzer_bp
+    from app.modules.log_manual.routes import log_manual_bp
+    from app.modules.slow_queries.routes import slow_queries_bp
+    from app.modules.storage.routes     import storage_bp
+    from app.modules.users.routes       import users_bp
+    from app.modules.admin.routes       import admin_bp
+
+    app.register_blueprint(dashboard_bp)
+    app.register_blueprint(health_bp,       url_prefix="/health")
+    app.register_blueprint(pmm_bp,          url_prefix="/pmm")
+    app.register_blueprint(projects_bp,     url_prefix="/projects")
+    app.register_blueprint(query_monitor_bp, url_prefix="/query-monitor")
+    app.register_blueprint(replication_bp,  url_prefix="/replication")
+    app.register_blueprint(servers_bp,      url_prefix="/servers")
+    app.register_blueprint(slow_log_bp,     url_prefix="/slow-log")
+    app.register_blueprint(log_analyzer_bp, url_prefix="/slow-log-insights")
+    app.register_blueprint(log_manual_bp,    url_prefix="/log-manual")
+    app.register_blueprint(slow_queries_bp, url_prefix="/slow-queries")
+    app.register_blueprint(storage_bp,      url_prefix="/storage")
+    app.register_blueprint(users_bp,        url_prefix="/users")
+    app.register_blueprint(admin_bp)
+
+
+def _register_error_handlers(app: Flask) -> None:
+    from flask import render_template
+
+    @app.errorhandler(404)
+    def not_found(error):
+        return render_template("common/error.html", code=404, message="Page not found"), 404
+
+    @app.errorhandler(500)
+    def server_error(error):
+        app.logger.exception("Unhandled server error")
+        return render_template("common/error.html", code=500, message="Internal server error"), 500

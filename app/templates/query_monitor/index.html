@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Runtime Queries - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div id="qm-root" data-default-threshold="{{ default_threshold }}">
+
+    <div class="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
+        <div>
+            <div class="dba-page-title">Runtime Queries</div>
+            <div class="dba-page-sub">Long-running, blocking, and locking queries — kill, explain, and bulk-clean per server. Checks run only on demand.</div>
+        </div>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <form method="get" class="d-flex gap-2 align-items-center mb-0">
+                <select name="project_id" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">All projects</option>
+                    {% for p in projects %}
+                    <option value="{{ p.id }}" {% if selected_project_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+                    {% endfor %}
+                </select>
+            </form>
+            <div class="d-flex align-items-center gap-1 px-2 py-1" style="font-size:12px;background:var(--dba-bg-card);border:1px solid var(--dba-border);border-radius:7px">
+                <span class="text-muted">threshold</span>
+                <input type="number" id="qm-threshold" value="{{ default_threshold }}" min="1" max="3600"
+                       class="border-0 bg-transparent text-center" style="width:44px;font-size:12px;outline:none">
+                <span class="text-muted">sec</span>
+            </div>
+            <button class="btn btn-sm btn-primary d-flex align-items-center gap-1"
+                    onclick="qmRefreshAll()">
+                <i class="ti ti-refresh" style="font-size:14px" aria-hidden="true"></i> Refresh all
+            </button>
+        </div>
+    </div>
+
+    <div id="qm-server-list">
+        {% for server in servers %}
+        <div class="qm-srv-row" id="qmsrv-{{ server.id }}"
+             data-server-id="{{ server.id }}"
+             data-db-type="{{ server.db_type.value }}"
+             data-server-name="{{ server.name }}"
+             data-project="{{ server.project.name }}"
+             data-host="{{ server.hostname or server.ip_address }}:{{ server.port }}"
+             data-role="{{ server.role.value }}">
+        </div>
+        {% else %}
+        <div class="text-center text-muted py-5">
+            No active servers. Add servers under the <a href="{{ url_for('servers.list_servers') }}">Servers</a> tab first.
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/query_monitor.js') }}"></script>
+{% endblock %}

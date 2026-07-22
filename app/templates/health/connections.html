@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}Connections — {{ server.name }} - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <div class="dba-page-title d-flex align-items-center gap-2">
+            <a href="{{ url_for('health.index') }}" class="dba-smore" style="font-size:13px"><i class="ti ti-arrow-left" aria-hidden="true"></i></a>
+            Connections — {{ server.name }}
+            <span class="dba-badge-b">{{ server.db_type.value }}</span>
+        </div>
+        <div class="dba-page-sub">{{ server.project.name }} · {{ server.hostname or server.ip_address }}:{{ server.port }} — live breakdown of where every connection originates.</div>
+    </div>
+    <button class="btn btn-primary btn-sm d-flex align-items-center gap-1" onclick="loadConnections()">
+        <i class="ti ti-refresh" aria-hidden="true"></i> Refresh
+    </button>
+</div>
+
+<div id="conn-error" class="dba-pmm-banner" style="display:none;background:var(--dba-red-bg);border-color:rgba(220,38,38,.3);color:var(--dba-red)"></div>
+
+<div class="row g-2 mb-3">
+    <div class="col-auto"><div class="dba-kpi" style="min-width:140px;cursor:default">
+        <div class="dba-kpi-label"><i class="ti ti-plug-connected" aria-hidden="true"></i>Total</div>
+        <div class="dba-kpi-val" id="k-total">—</div>
+        <div class="dba-kpi-delta" id="k-total-sub"></div>
+    </div></div>
+    <div class="col-auto"><div class="dba-kpi" style="min-width:140px;cursor:default">
+        <div class="dba-kpi-label"><i class="ti ti-world" style="color:var(--dba-blue)" aria-hidden="true"></i>External</div>
+        <div class="dba-kpi-val" id="k-external" style="color:var(--dba-blue)">—</div>
+        <div class="dba-kpi-delta">from client hosts</div>
+    </div></div>
+    <div class="col-auto"><div class="dba-kpi" style="min-width:140px;cursor:default">
+        <div class="dba-kpi-label"><i class="ti ti-server-2" aria-hidden="true"></i>Internal</div>
+        <div class="dba-kpi-val" id="k-internal">—</div>
+        <div class="dba-kpi-delta">localhost / system / repl threads</div>
+    </div></div>
+</div>
+
+<div class="row g-3">
+    <div class="col-md-6 col-xl-3">
+        <div class="dba-metric-card h-100">
+            <div class="dba-metric-title">Series-wise (subnet /24) <span class="dba-metric-sub" id="c-series-n"></span></div>
+            <div id="t-series" class="conn-list"></div>
+        </div>
+    </div>
+    <div class="col-md-6 col-xl-3">
+        <div class="dba-metric-card h-100">
+            <div class="dba-metric-title">Exact IP <span class="dba-metric-sub" id="c-ip-n"></span></div>
+            <div id="t-ip" class="conn-list" style="max-height:420px;overflow-y:auto"></div>
+        </div>
+    </div>
+    <div class="col-md-6 col-xl-3">
+        <div class="dba-metric-card h-100">
+            <div class="dba-metric-title">By user <span class="dba-metric-sub" id="c-user-n"></span></div>
+            <div id="t-user" class="conn-list"></div>
+        </div>
+    </div>
+    <div class="col-md-6 col-xl-3">
+        <div class="dba-metric-card mb-3">
+            <div class="dba-metric-title">By state</div>
+            <div id="t-state" class="conn-list"></div>
+        </div>
+        <div class="dba-metric-card">
+            <div class="dba-metric-title">By application</div>
+            <div id="t-app" class="conn-list"></div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SERVER_ID = {{ server.id }};
+
+function barList(containerId, items, keyField, maxRows) {
+    const box = document.getElementById(containerId);
+    box.innerHTML = '';
+    if (!items || !items.length) {
+        box.innerHTML = '<div style="font-size:11px;color:var(--dba-text-4);font-style:italic">None</div>';
+        return;
+    }
+    const max = items[0].count;
+    items.slice(0, maxRows || 100).forEach(it => {
+        const row = document.createElement('div');
+        row.className = 'dba-bar-row';
+        const label = document.createElement('div');
+        label.className = 'dba-bar-label';
+        label.style.width = '110px';
+        label.style.fontFamily = 'monospace';
+        label.title = it[keyField];
+        label.textContent = it[keyField];
+        const track = document.createElement('div');
+        track.className = 'dba-bar-track';
+        const fill = document.createElement('div');
+        fill.className = 'dba-bar-fill';
+        fill.style.width = Math.max(2, Math.round(it.count / max * 100)) + '%';
+        fill.style.background = 'var(--dba-blue)';
+        track.appendChild(fill);
+        const val = document.createElement('div');
+        val.className = 'dba-bar-val';
+        val.style.width = '46px';
+        val.textContent = it.count.toLocaleString();
+        row.appendChild(label); row.appendChild(track); row.appendChild(val);
+        box.appendChild(row);
+    });
+    if (items.length > (maxRows || 100)) {
+        const more = document.createElement('div');
+        more.style.cssText = 'font-size:10px;color:var(--dba-text-4);margin-top:4px';
+        more.textContent = `…and ${items.length - maxRows} more`;
+        box.appendChild(more);
+    }
+}
+
+function loadConnections() {
+    document.getElementById('k-total').textContent = '…';
+    fetch(`/health/api/connections/${SERVER_ID}`)
+        .then(r => r.json())
+        .then(d => {
+            const err = document.getElementById('conn-error');
+            if (!d.ok) {
+                err.textContent = 'Failed: ' + (d.message || 'unknown error');
+                err.style.display = 'flex';
+                return;
+            }
+            err.style.display = 'none';
+            document.getElementById('k-total').textContent = d.total.toLocaleString();
+            document.getElementById('k-external').textContent = d.external.toLocaleString();
+            document.getElementById('k-internal').textContent = d.internal.toLocaleString();
+            document.getElementById('k-total-sub').textContent =
+                d.server_status_current ? `serverStatus reports ${d.server_status_current}` : '';
+            document.getElementById('c-series-n').textContent = d.series_wise.length + ' subnets';
+            document.getElementById('c-ip-n').textContent = d.exact_ip.length + ' hosts';
+            document.getElementById('c-user-n').textContent = d.by_user.length + ' users';
+            barList('t-series', d.series_wise, 'prefix');
+            barList('t-ip',     d.exact_ip,   'ip', 40);
+            barList('t-user',   d.by_user,    'name', 20);
+            barList('t-state',  d.by_state,   'name', 12);
+            barList('t-app',    d.by_app,     'name', 12);
+        })
+        .catch(e => {
+            const err = document.getElementById('conn-error');
+            err.textContent = 'Request failed: ' + e.message;
+            err.style.display = 'flex';
+        });
+}
+loadConnections();
+</script>
+{% endblock %}

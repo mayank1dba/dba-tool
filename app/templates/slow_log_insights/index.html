@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}Slow Log Insights — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+  <div>
+    <div class="dba-page-title"><i class="ti ti-microscope" aria-hidden="true"></i> Slow Log Insights</div>
+    <div class="dba-page-sub">DB servers push logs nightly · parsed automatically · deep slow query analysis</div>
+  </div>
+  <div class="d-flex gap-2">
+    <button class="btn btn-sm btn-outline-secondary" onclick="laCleanup()">
+      <i class="ti ti-trash" aria-hidden="true"></i> Cleanup old files
+    </button>
+  </div>
+</div>
+
+<!-- server list + file selector -->
+<div class="row g-3 mb-3">
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100">
+      <div class="dba-section-label mb-2">Servers with logs</div>
+      <div id="la-server-list">
+        <div class="text-muted" style="font-size:12px">Loading…</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-8">
+    <div class="dba-metric-card h-100" id="la-file-panel" style="display:none">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <div class="dba-section-label" id="la-file-title">Select a date</div>
+        <button class="btn btn-sm btn-primary" onclick="laParseSelected()" id="la-parse-btn" disabled>
+          <i class="ti ti-player-play" aria-hidden="true"></i> Parse
+        </button>
+      </div>
+      <div id="la-file-list" style="font-size:12px"></div>
+      <div id="la-parse-progress" style="display:none;margin-top:10px">
+        <div class="progress" style="height:4px">
+          <div class="progress-bar progress-bar-striped progress-bar-animated" id="la-pbar" style="width:0%"></div>
+        </div>
+        <div class="mt-1" style="font-size:11px;color:var(--dba-text-4)" id="la-progress-msg">Starting…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- results area -->
+<div id="la-results" style="display:none">
+
+  <!-- summary strip -->
+  <div class="d-flex gap-2 flex-wrap mb-3" id="la-summary-chips"></div>
+
+  <!-- insights -->
+  <div class="dba-section-label mb-2"><i class="ti ti-bulb" aria-hidden="true"></i> Key findings</div>
+  <div id="la-insights" class="mb-3"></div>
+
+  <!-- timeline -->
+  <div class="dba-section-label mb-2"><i class="ti ti-chart-bar" aria-hidden="true"></i> Slow op frequency over time</div>
+  <div class="dba-metric-card mb-3">
+    <div id="la-timeline" style="height:70px;position:relative"></div>
+    <div class="d-flex gap-3 mt-2" style="font-size:10px;color:var(--dba-text-4)">
+      <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-red);margin-right:3px"></span>&gt;5s</span>
+      <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-amber);margin-right:3px"></span>1–5s</span>
+      <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-blue);margin-right:3px"></span>&lt;1s</span>
+    </div>
+  </div>
+
+  <!-- top queries -->
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <div class="dba-section-label"><i class="ti ti-list-numbers" aria-hidden="true"></i> Top slow queries <span id="la-q-count" style="font-size:10px;color:var(--dba-text-4)"></span></div>
+    <div class="d-flex gap-2 align-items-center">
+      <select class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="laFilterTable(this.value)">
+        <option value="">All ops</option>
+        <option>find</option><option>aggregate</option><option>update</option>
+        <option>insert</option><option>SELECT</option><option>UPDATE</option>
+      </select>
+      <a id="la-export-btn" href="#" class="btn btn-sm btn-outline-secondary" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> CSV
+      </a>
+    </div>
+  </div>
+  <div style="background:var(--dba-bg-card);border:1px solid var(--dba-border);border-radius:12px;overflow:hidden;margin-bottom:1rem">
+    <table class="table table-sm table-hover mb-0" style="font-size:11px" id="la-query-table">
+      <thead style="background:var(--dba-bg-hover)">
+        <tr>
+          <th>#</th><th>Query pattern</th><th>Namespace</th><th>Op</th>
+          <th>Count</th><th>Avg ms</th><th>P99 ms</th><th>Total time</th>
+          <th>Docs examined</th><th>Index</th>
+        </tr>
+      </thead>
+      <tbody id="la-query-tbody"></tbody>
+    </table>
+  </div>
+
+  <!-- bottom row: index suggestions + patterns -->
+  <div class="row g-3">
+    <div class="col-md-6">
+      <div class="dba-metric-card h-100">
+        <div class="dba-section-label mb-2"><i class="ti ti-bolt" aria-hidden="true"></i> Index suggestions</div>
+        <div id="la-suggestions"></div>
+      </div>
+    </div>
+    <div class="col-md-6">
+      <div class="dba-metric-card h-100">
+        <div class="dba-section-label mb-2"><i class="ti ti-fingerprint" aria-hidden="true"></i> Query patterns (normalized)</div>
+        <div id="la-patterns"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- query detail modal -->
+  <div id="la-detail-panel" style="display:none;margin-top:1rem" class="dba-metric-card">
+    <div class="d-flex justify-content-between mb-2">
+      <div class="dba-section-label"><i class="ti ti-zoom-in" aria-hidden="true"></i> Query detail</div>
+      <button class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('la-detail-panel').style.display='none'">
+        <i class="ti ti-x" aria-hidden="true"></i> Close
+      </button>
+    </div>
+    <div id="la-detail-body"></div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/log_analyzer.js') }}?v={{ range(10000,99999)|random }}"></script>
+{% endblock %}

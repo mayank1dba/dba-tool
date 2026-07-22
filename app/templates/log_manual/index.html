@@ -1,0 +1,241 @@
+{% extends "base.html" %}
+{% block title %}Log Insight Manually — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+  <div>
+    <div class="dba-page-title"><i class="ti ti-flask" aria-hidden="true"></i> Log Insight Manually</div>
+    <div class="dba-page-sub">Select a server and log file from the centralized log store — run deep slow query diagnosis on demand</div>
+  </div>
+</div>
+
+<!-- Step 1 + 2 row -->
+<div class="row g-3 mb-3">
+
+  <!-- Step 1: Select server -->
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100">
+      <div class="dba-section-label mb-2">
+        <span class="badge bg-primary me-1">1</span> Select server
+      </div>
+      <!-- Engine filter tabs -->
+      <div class="d-flex gap-1 flex-wrap mb-2" id="lm-eng-filter">
+        <button class="btn btn-sm btn-outline-secondary active" onclick="lmFilterEng('',this)">All</button>
+        <button class="btn btn-sm btn-outline-success"   onclick="lmFilterEng('mongodb',this)">MongoDB</button>
+        <button class="btn btn-sm btn-outline-primary"   onclick="lmFilterEng('mysql',this)">MySQL</button>
+        <button class="btn btn-sm btn-outline-secondary" style="border-color:#7c3aed;color:#7c3aed" onclick="lmFilterEng('mariadb',this)">MariaDB</button>
+        <button class="btn btn-sm btn-outline-info"      onclick="lmFilterEng('postgresql',this)">PG</button>
+      </div>
+      <input type="text" class="form-control form-control-sm mb-2"
+             placeholder="Search server name…" oninput="lmSearchServer(this.value)"
+             style="font-size:12px">
+      <div id="lm-server-list" style="max-height:380px;overflow-y:auto">
+        <div class="text-muted" style="font-size:12px">Loading servers…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Step 2: Select file -->
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100" id="lm-file-panel">
+      <div class="dba-section-label mb-2">
+        <span class="badge bg-secondary me-1">2</span> Select log file
+        <span id="lm-server-tag" style="font-size:11px;color:var(--dba-text-4);margin-left:4px"></span>
+      </div>
+      <div id="lm-file-list">
+        <div class="text-muted" style="font-size:12px">Select a server first</div>
+      </div>
+      <div id="lm-no-files-help" style="display:none;margin-top:10px;padding:10px;
+           background:var(--dba-amber-bg);border-radius:7px;font-size:11px;
+           color:var(--dba-amber);line-height:1.6"></div>
+    </div>
+  </div>
+
+  <!-- Step 3: Options + Run -->
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100">
+      <div class="dba-section-label mb-2">
+        <span class="badge bg-secondary me-1">3</span> Options and run
+      </div>
+      <div class="mb-3">
+        <label style="font-size:12px;color:var(--dba-text-2);display:block;margin-bottom:5px">
+          Slow query threshold (ms)
+        </label>
+        <div class="d-flex gap-2 align-items-center">
+          <input type="range" id="lm-threshold-range" min="1" max="10000" value="100"
+                 oninput="document.getElementById('lm-threshold-val').textContent=this.value"
+                 style="flex:1;accent-color:var(--dba-blue)">
+          <span id="lm-threshold-val"
+                style="font-size:13px;font-weight:500;min-width:45px;color:var(--dba-text-1)">100</span>
+          <span style="font-size:11px;color:var(--dba-text-4)">ms</span>
+        </div>
+        <div class="d-flex gap-2 mt-2">
+          {% for ms in [50, 100, 500, 1000, 5000] %}
+          <button class="btn btn-sm btn-outline-secondary"
+                  style="font-size:10px;padding:2px 7px"
+                  onclick="document.getElementById('lm-threshold-range').value={{ms}};
+                           document.getElementById('lm-threshold-val').textContent='{{ms}}'">
+            {{ms}}ms
+          </button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="mb-3" id="lm-selected-summary" style="display:none;padding:8px 10px;
+           background:var(--dba-bg-hover);border-radius:7px;font-size:11px;
+           color:var(--dba-text-2);line-height:1.8">
+      </div>
+
+      <button class="btn btn-primary w-100" id="lm-run-btn"
+              onclick="lmRunDiagnosis()" disabled>
+        <i class="ti ti-microscope" aria-hidden="true"></i> Run diagnosis
+      </button>
+
+      <!-- Progress -->
+      <div id="lm-progress" style="display:none;margin-top:12px">
+        <div class="progress mb-1" style="height:5px;border-radius:3px">
+          <div class="progress-bar progress-bar-striped progress-bar-animated bg-primary"
+               id="lm-pbar" style="width:0%"></div>
+        </div>
+        <div style="font-size:11px;color:var(--dba-text-4)" id="lm-progress-msg">Starting…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Results section (hidden until diagnosis done) -->
+<div id="lm-results" style="display:none">
+
+  <!-- summary strip -->
+  <div class="dba-section-label mb-2">
+    <i class="ti ti-chart-bar" aria-hidden="true"></i> Diagnosis summary
+    <span id="lm-result-meta" style="font-size:10px;font-weight:400;color:var(--dba-text-4);margin-left:6px"></span>
+    <a id="lm-export-btn" href="#"
+       class="btn btn-sm btn-outline-secondary ms-auto" style="font-size:11px">
+      <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+    </a>
+  </div>
+  <div class="d-flex gap-2 flex-wrap mb-3" id="lm-chips"></div>
+
+  <!-- engine tabs for results -->
+  <div class="d-flex border-bottom mb-3" style="gap:0" id="lm-result-tabs">
+    <button class="lm-tab active" onclick="lmTab('findings',this)">
+      <i class="ti ti-bulb" aria-hidden="true"></i> Key findings
+    </button>
+    <button class="lm-tab" onclick="lmTab('queries',this)">
+      <i class="ti ti-list-numbers" aria-hidden="true"></i> Slow queries
+    </button>
+    <button class="lm-tab" onclick="lmTab('timeline',this)">
+      <i class="ti ti-chart-bar" aria-hidden="true"></i> Timeline
+    </button>
+    <button class="lm-tab" onclick="lmTab('indexes',this)">
+      <i class="ti ti-bolt" aria-hidden="true"></i> Index suggestions
+    </button>
+    <button class="lm-tab" onclick="lmTab('patterns',this)">
+      <i class="ti ti-fingerprint" aria-hidden="true"></i> Patterns
+    </button>
+  </div>
+
+  <!-- findings tab -->
+  <div id="tab-findings" class="lm-panel">
+    <div id="lm-insights"></div>
+  </div>
+
+  <!-- queries tab -->
+  <div id="tab-queries" class="lm-panel" style="display:none">
+    <div class="d-flex gap-2 align-items-center mb-2 flex-wrap">
+      <select class="form-select form-select-sm" style="width:auto;font-size:11px"
+              onchange="lmFilterOp(this.value)" id="lm-op-filter">
+        <option value="">All operations</option>
+        <option>find</option><option>aggregate</option><option>update</option>
+        <option>insert</option><option>getMore</option>
+        <option>SELECT</option><option>UPDATE</option><option>DELETE</option>
+      </select>
+      <input type="text" class="form-control form-control-sm" style="width:220px;font-size:11px"
+             placeholder="Search pattern…" oninput="lmSearchQuery(this.value)">
+      <span id="lm-q-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+    </div>
+    <div style="border:1px solid var(--dba-border);border-radius:10px;overflow:hidden">
+      <table class="table table-sm table-hover mb-0" style="font-size:11px" id="lm-query-table">
+        <thead style="background:var(--dba-bg-hover)">
+          <tr>
+            <th style="width:28px">#</th>
+            <th>Query pattern</th>
+            <th>Namespace</th>
+            <th>Op</th>
+            <th>Count</th>
+            <th>Avg</th>
+            <th>P99</th>
+            <th>Total time</th>
+            <th>Examined</th>
+            <th>Index</th>
+          </tr>
+        </thead>
+        <tbody id="lm-query-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- timeline tab -->
+  <div id="tab-timeline" class="lm-panel" style="display:none">
+    <div class="dba-metric-card">
+      <div style="font-size:11px;color:var(--dba-text-4);margin-bottom:8px">
+        Slow op frequency by hour — stacked by severity
+      </div>
+      <div id="lm-timeline" style="height:80px;position:relative"></div>
+      <div style="display:flex;gap:12px;margin-top:6px;font-size:10px;color:var(--dba-text-4)">
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-red);margin-right:3px"></span>&gt;5s</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-amber);margin-right:3px"></span>1–5s</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--dba-blue);margin-right:3px"></span>&lt;1s</span>
+      </div>
+      <div id="lm-timeline-labels" style="font-size:9px;color:var(--dba-text-4);margin-top:4px;
+           display:flex;justify-content:space-between"></div>
+    </div>
+  </div>
+
+  <!-- index suggestions tab -->
+  <div id="tab-indexes" class="lm-panel" style="display:none">
+    <div id="lm-suggestions"></div>
+  </div>
+
+  <!-- patterns tab -->
+  <div id="tab-patterns" class="lm-panel" style="display:none">
+    <div id="lm-patterns"></div>
+  </div>
+
+  <!-- query detail drawer -->
+  <div id="lm-detail" style="display:none;margin-top:1rem" class="dba-metric-card">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <div class="dba-section-label"><i class="ti ti-zoom-in" aria-hidden="true"></i> Query detail</div>
+      <button class="btn btn-sm btn-outline-secondary"
+              onclick="document.getElementById('lm-detail').style.display='none'">
+        <i class="ti ti-x" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div id="lm-detail-body"></div>
+  </div>
+
+</div>
+
+<style>
+.lm-tab{padding:7px 14px;border:none;border-bottom:2px solid transparent;
+    background:transparent;font-size:12px;color:var(--dba-text-3);cursor:pointer;
+    display:flex;align-items:center;gap:5px;transition:all .1s}
+.lm-tab.active{color:var(--dba-blue);border-bottom-color:var(--dba-blue);font-weight:500}
+.lm-tab:hover:not(.active){background:var(--dba-bg-hover)}
+.lm-panel{}
+.lm-srv-item{padding:7px 8px;border-radius:7px;cursor:pointer;border:1px solid transparent;
+    transition:all .1s;margin-bottom:3px}
+.lm-srv-item:hover{background:var(--dba-bg-hover)}
+.lm-srv-item.selected{border-color:var(--dba-blue);background:var(--dba-blue-bg)}
+.lm-file-item{padding:8px 10px;border-radius:7px;cursor:pointer;
+    border:1px solid var(--dba-border);margin-bottom:6px;
+    background:var(--dba-bg-card);transition:all .1s}
+.lm-file-item:hover{border-color:var(--dba-blue)}
+.lm-file-item.selected{border-color:var(--dba-blue);background:var(--dba-blue-bg)}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/log_manual.js') }}?v={{ range(10000,99999)|random }}"></script>
+{% endblock %}

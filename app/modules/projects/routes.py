@@ -1,0 +1,140 @@
+"""
+Projects module.
+
+Basic CRUD for the top-level Project grouping. Working end-to-end so the
+skeleton proves the full request -> form -> validation -> DB -> flash ->
+redirect pattern that every future module will reuse.
+"""
+
+import logging
+
+from flask_login import login_required
+from flask import Blueprint, flash, redirect, render_template, request, url_for
+
+from app.extensions import db
+from app.models.project import Project
+
+logger = logging.getLogger(__name__)
+
+projects_bp = Blueprint("projects", __name__, template_folder="../../templates/projects")
+
+
+@projects_bp.route("/")
+@login_required
+def list_projects():
+    projects = Project.query.order_by(Project.name.asc()).all()
+
+    # Per-project stats for the card grid: engine + environment breakdown
+    stats = {}
+    total_servers = 0
+    for p in projects:
+        servers = p.servers.filter_by(is_active=True).all()
+        engines: dict = {}
+        envs: dict = {}
+        pmm_mapped = 0
+        for s in servers:
+            engines[s.db_type.value] = engines.get(s.db_type.value, 0) + 1
+            envs[s.environment.value] = envs.get(s.environment.value, 0) + 1
+            if getattr(s, "pmm_node_name", None):
+                pmm_mapped += 1
+        stats[p.id] = {
+            "server_count": len(servers),
+            "engines": engines,
+            "envs": envs,
+            "pmm_mapped": pmm_mapped,
+        }
+        total_servers += len(servers)
+
+    return render_template(
+        "projects/list.html",
+        projects=projects,
+        stats=stats,
+        total_servers=total_servers,
+    )
+
+
+@projects_bp.route("/new", methods=["GET", "POST"])
+@login_required
+def create_project():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        description = request.form.get("description", "").strip()
+        owner = request.form.get("owner", "").strip()
+
+        if not name:
+            flash("Project name is required.", "danger")
+            return render_template("projects/form.html", project=None, form=request.form)
+
+        if Project.query.filter_by(name=name).first():
+            flash(f"A project named '{name}' already exists.", "danger")
+            return render_template("projects/form.html", project=None, form=request.form)
+
+        try:
+            project = Project(name=name, description=description or None, owner=owner or None)
+            db.session.add(project)
+            db.session.commit()
+            logger.info("Created project '%s'", name)
+            flash(f"Project '{name}' created.", "success")
+            return redirect(url_for("projects.list_projects"))
+        except Exception:
+            db.session.rollback()
+            logger.exception("Failed to create project '%s'", name)
+            flash("Could not create the project due to a database error.", "danger")
+
+    return render_template("projects/form.html", project=None, form={})
+
+
+@projects_bp.route("/<int:project_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_project(project_id: int):
+    project = Project.query.get_or_404(project_id)
+
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        description = request.form.get("description", "").strip()
+        owner = request.form.get("owner", "").strip()
+        is_active = request.form.get("is_active") == "on"
+
+        if not name:
+            flash("Project name is required.", "danger")
+            return render_template("projects/form.html", project=project, form=request.form)
+
+        duplicate = Project.query.filter(
+            Project.name == name, Project.id != project_id
+        ).first()
+        if duplicate:
+            flash(f"Another project is already named '{name}'.", "danger")
+            return render_template("projects/form.html", project=project, form=request.form)
+
+        try:
+            project.name = name
+            project.description = description or None
+            project.owner = owner or None
+            project.is_active = is_active
+            db.session.commit()
+            logger.info("Updated project id=%s", project_id)
+            flash(f"Project '{name}' updated.", "success")
+            return redirect(url_for("projects.list_projects"))
+        except Exception:
+            db.session.rollback()
+            logger.exception("Failed to update project id=%s", project_id)
+            flash("Could not update the project due to a database error.", "danger")
+
+    return render_template("projects/form.html", project=project, form=project.__dict__)
+
+
+@projects_bp.route("/<int:project_id>/delete", methods=["POST"])
+@login_required
+def delete_project(project_id: int):
+    project = Project.query.get_or_404(project_id)
+    try:
+        name = project.name
+        db.session.delete(project)
+        db.session.commit()
+        logger.info("Deleted project '%s' (id=%s)", name, project_id)
+        flash(f"Project '{name}' deleted.", "success")
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to delete project id=%s", project_id)
+        flash("Could not delete the project - it may still have servers attached.", "danger")
+    return redirect(url_for("projects.list_projects"))

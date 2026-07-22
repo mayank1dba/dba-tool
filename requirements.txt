@@ -1,0 +1,21 @@
+flask==3.0.3
+flask-sqlalchemy==3.1.1
+python-dotenv==1.0.1
+cryptography==42.0.8
+
+# Inventory DB driver - keep only the one(s) you actually use.
+pymysql==1.1.1          # for INVENTORY_DB_ENGINE=mysql or mariadb
+psycopg2-binary==2.9.9  # for INVENTORY_DB_ENGINE=postgresql
+
+# Remote DB drivers used by the Health module (and future modules) to
+# connect to customer servers. Same pymysql/psycopg2 packages above cover
+# MySQL/MariaDB/PostgreSQL; pymongo is needed additionally for MongoDB.
+pymongo==4.7.3
+
+# Production WSGI server
+paramiko==3.4.0          # SSH/SFTP for Log Analyzer module
+
+flask-login==0.6.3       # session-based authentication
+
+# Testing
+pytest==8.2.2

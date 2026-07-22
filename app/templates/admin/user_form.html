@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit" if action == "edit" else "New" }} User — DBA Ops Tool{% endblock %}
+{% block content %}
+<div class="mb-3">
+    <div class="dba-page-title">{{ "Edit user" if action == "edit" else "Add user" }}</div>
+    <div class="dba-page-sub">{{ "Update account details, role, or password." if action == "edit" else "Create a new account for this tool." }}</div>
+</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for cat, msg in messages %}
+<div class="alert alert-{{ cat }} alert-dismissible fade show mb-3">
+    {{ msg }}<button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+</div>
+{% endfor %}
+{% endwith %}
+
+<div class="dba-metric-card" style="max-width:500px;padding:22px">
+    <form method="post">
+        <div class="row g-3">
+            <div class="col-md-6">
+                <label class="form-label">Username *</label>
+                <input type="text" name="username" class="form-control"
+                       value="{{ form.get('username', '') }}" required autofocus>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Email *</label>
+                <input type="email" name="email" class="form-control"
+                       value="{{ form.get('email', '') }}" required>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Role *</label>
+                <select name="role" class="form-select">
+                    {% for r in roles %}
+                    <option value="{{ r.value }}" {% if form.get('role', 'readonly') == r.value %}selected{% endif %}>
+                        {{ r.value|capitalize }}
+                    </option>
+                    {% endfor %}
+                </select>
+                <div class="form-text" style="font-size:10px">
+                    Admin = full access · DBA = monitoring + kill · Read-only = view + checks · Viewer = dashboard only
+                </div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">
+                    Password {% if action == 'edit' %}<span style="font-weight:400;color:var(--dba-text-4)">(leave blank to keep current)</span>{% else %}*{% endif %}
+                </label>
+                <input type="password" name="password" class="form-control"
+                       {% if action == 'new' %}required{% endif %}
+                       placeholder="{{ '••••••••' if action == 'edit' else 'Minimum 8 characters' }}"
+                       autocomplete="new-password">
+            </div>
+            <div class="col-12">
+                <div class="form-check">
+                    <input type="checkbox" name="is_active" id="is_active" class="form-check-input"
+                           {% if form.get('is_active', True) %}checked{% endif %}>
+                    <label class="form-check-label" for="is_active">Account active</label>
+                </div>
+            </div>
+        </div>
+        <hr>
+        <button type="submit" class="btn btn-primary">Save</button>
+        <a href="{{ url_for('admin.list_users') }}" class="btn btn-link">Cancel</a>
+    </form>
+</div>
+{% endblock %}

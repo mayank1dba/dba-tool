@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}Health — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+  <div>
+    <div class="dba-page-title">Health</div>
+    <div class="dba-page-sub">Select servers · drag to reorder · auto-refresh · open Incident view for side-by-side comparison</div>
+  </div>
+  <div class="d-flex gap-2 align-items-center flex-wrap">
+    <form method="get" class="d-flex">
+      <select name="project_id" class="form-select form-select-sm" onchange="this.form.submit()" style="min-width:150px">
+        <option value="">All Projects</option>
+        {% for p in projects %}
+        <option value="{{ p.id }}" {% if selected_project_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+        {% endfor %}
+      </select>
+    </form>
+    <button class="btn btn-sm btn-outline-secondary" onclick="hSelectAll()">Select all</button>
+    <button class="btn btn-sm btn-outline-secondary" onclick="hClearAll()">Clear</button>
+    <button class="btn btn-sm btn-primary" onclick="hCheckSelected()" id="h-check-sel-btn">
+      <i class="ti ti-heartbeat" aria-hidden="true"></i> Check selected (<span id="h-sel-count">0</span>)
+    </button>
+    <button class="btn btn-sm btn-success" onclick="hOpenIncident()" id="h-incident-btn" disabled>
+      <i class="ti ti-table" aria-hidden="true"></i> Incident view
+    </button>
+    <button class="btn btn-sm btn-outline-primary" onclick="hCheckAll()">
+      <i class="ti ti-refresh" aria-hidden="true"></i> Check all
+    </button>
+  </div>
+</div>
+
+<!-- Controls bar -->
+<div class="h-ctrl-bar mb-3">
+  <div class="h-ctrl-group">
+    <i class="ti ti-checkbox" style="font-size:13px;color:var(--dba-text-4)" aria-hidden="true"></i>
+    <span id="h-sel-label" style="font-size:12px;color:var(--dba-text-3)">0 selected</span>
+  </div>
+  <div class="h-ctrl-divider"></div>
+  <div class="h-ctrl-group">
+    <i class="ti ti-refresh" style="font-size:13px;color:var(--dba-text-4)" aria-hidden="true"></i>
+    <span style="font-size:11px;color:var(--dba-text-4)">Auto-refresh</span>
+    <label class="h-toggle-wrap">
+      <input type="checkbox" id="h-auto-refresh-cb" onchange="hToggleAutoRefresh(this.checked)">
+      <span class="h-toggle"></span>
+    </label>
+    <input type="range" id="h-refresh-range" min="1" max="10" value="5"
+           oninput="document.getElementById('h-refresh-val').textContent=this.value+'s'"
+           style="width:80px;accent-color:var(--dba-blue)">
+    <span id="h-refresh-val" style="font-size:11px;font-weight:500;color:var(--dba-text-1);min-width:26px">5s</span>
+  </div>
+  <div class="h-ctrl-divider"></div>
+  <div class="h-ctrl-group">
+    <i class="ti ti-arrows-move" style="font-size:13px;color:var(--dba-text-4)" aria-hidden="true"></i>
+    <span style="font-size:11px;color:var(--dba-text-4)">Drag cards to reorder</span>
+  </div>
+</div>
+
+<!-- Engine groups -->
+{% set engines = [
+  ('mysql',      'My', 'MySQL',      'var(--dba-blue-bg)',      'var(--dba-blue)'),
+  ('mariadb',    'Ma', 'MariaDB',    'rgba(124,58,237,.1)',      '#7c3aed'),
+  ('mongodb',    'Mo', 'MongoDB',    'var(--dba-green-bg)',     'var(--dba-green)'),
+  ('postgresql', 'Pg', 'PostgreSQL', 'rgba(15,118,110,.1)',      '#0f766e'),
+] %}
+
+{% for eng_key, eng_abbr, eng_label, eng_bg, eng_color in engines %}
+{% set eng_servers = servers | selectattr('db_type', 'equalto', eng_key) | list
+    if not true else
+   servers | selectattr('db_type.value', 'equalto', eng_key) | list %}
+{% set eng_servers = [] %}
+{% for s in servers %}{% if s.db_type.value|lower == eng_key %}{% set _ = eng_servers.append(s) %}{% endif %}{% endfor %}
+{% if eng_servers %}
+<div class="h-eng-group mb-4" data-engine="{{ eng_key }}">
+  <div class="h-eng-header">
+    <div class="h-eng-badge" style="background:{{ eng_bg }};color:{{ eng_color }}">
+      <i class="ti ti-database" style="font-size:12px" aria-hidden="true"></i> {{ eng_label }}
+    </div>
+    <span style="font-size:11px;color:var(--dba-text-4)">{{ eng_servers|length }} server{{ 's' if eng_servers|length != 1 }}</span>
+    <span class="h-sel-all-eng" onclick="hSelectEngine('{{ eng_key }}')"
+          style="font-size:11px;color:var(--dba-blue);cursor:pointer;margin-left:auto">
+      Select all {{ eng_label }}
+    </span>
+  </div>
+
+  <div class="h-card-grid" id="grid-{{ eng_key }}">
+    {% for server in eng_servers %}
+    <div class="h-card" id="hcard-{{ server.id }}"
+         data-server-id="{{ server.id }}"
+         data-engine="{{ server.db_type.value|lower }}"
+         draggable="true"
+         ondragstart="hDragStart(event)"
+         ondragover="hDragOver(event)"
+         ondrop="hDrop(event)"
+         ondragend="hDragEnd(event)">
+
+      <!-- checkbox -->
+      <div class="h-checkbox" id="hchk-{{ server.id }}" onclick="hToggleSelect({{ server.id }})"></div>
+      <!-- drag handle -->
+      <div class="h-drag-handle"><i class="ti ti-grip-vertical" aria-hidden="true"></i></div>
+
+      <!-- card head -->
+      <div class="h-card-head">
+        <div class="h-eng-dot" style="background:{{ eng_bg }};color:{{ eng_color }}">{{ eng_abbr }}</div>
+        <div style="min-width:0;flex:1">
+          <div class="h-server-name" title="{{ server.name }}">{{ server.name }}</div>
+          <div class="h-server-meta">{{ server.hostname or server.ip_address }}:{{ server.port }}
+            <span class="h-role-badge {% if server.role.value in ('master','primary') %}h-role-pri{% elif server.role.value == 'replica' %}h-role-rep{% endif %}">{{ server.role.value }}</span>
+          </div>
+        </div>
+        <button class="btn btn-sm btn-outline-primary flex-shrink-0"
+                id="hbtn-{{ server.id }}"
+                onclick="hCheckOne({{ server.id }})">Check</button>
+      </div>
+
+      <!-- result area -->
+      <div class="h-card-result" id="hresult-{{ server.id }}">
+        <div class="h-not-checked">
+          <i class="ti ti-clock" style="font-size:12px" aria-hidden="true"></i> Not checked yet
+        </div>
+      </div>
+
+      <!-- footer -->
+      <div class="h-card-foot">
+        <a href="{{ url_for('health.connections_page', server_id=server.id) }}" class="h-foot-btn">
+          <i class="ti ti-plug-connected" style="font-size:11px" aria-hidden="true"></i> Connections
+        </a>
+        <a href="{{ url_for('servers.server_detail', server_id=server.id) }}" class="h-foot-btn">
+          <i class="ti ti-layout-dashboard" style="font-size:11px" aria-hidden="true"></i> Detail
+        </a>
+        <a href="{{ url_for('replication.index') }}?server_id={{ server.id }}" class="h-foot-btn">
+          <i class="ti ti-git-branch" style="font-size:11px" aria-hidden="true"></i> Replication
+        </a>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+{% endfor %}
+
+{% if not servers %}
+<div class="dba-metric-card text-center py-5">
+  <i class="ti ti-server-off" style="font-size:32px;color:var(--dba-text-4)" aria-hidden="true"></i>
+  <div class="mt-2" style="color:var(--dba-text-4)">No active servers found.</div>
+  <a href="{{ url_for('servers.list_servers') }}" class="btn btn-sm btn-primary mt-3">Add servers</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/health.js') }}?v={{ range(10000,99999)|random }}"></script>
+{% endblock %}

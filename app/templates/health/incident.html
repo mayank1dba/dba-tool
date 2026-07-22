@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Incident view — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+  <div>
+    <div style="display:flex;align-items:center;gap:10px">
+      <a href="{{ url_for('health.index') }}" class="sd-back-btn"><i class="ti ti-arrow-left" aria-hidden="true"></i></a>
+      <div>
+        <div class="dba-page-title"><i class="ti ti-table" style="color:var(--dba-blue)" aria-hidden="true"></i> Incident view</div>
+        <div class="dba-page-sub">{{ servers|length }} server{{ 's' if servers|length != 1 }} · side-by-side comparison · plain English verdicts</div>
+      </div>
+    </div>
+  </div>
+  <div class="d-flex gap-2">
+    <button class="btn btn-sm btn-outline-secondary" onclick="incRefreshAll()">
+      <i class="ti ti-refresh" aria-hidden="true"></i> Refresh all
+    </button>
+  </div>
+</div>
+
+<div id="inc-loading" style="text-align:center;padding:40px;color:var(--dba-text-4)">
+  <i class="ti ti-loader-2" style="font-size:24px;animation:spin 1s linear infinite" aria-hidden="true"></i>
+  <div style="margin-top:8px">Loading incident data for {{ servers|length }} server{{ 's' if servers|length != 1 }}…</div>
+</div>
+
+<div id="inc-table-wrap" style="display:none;overflow-x:auto;border:1px solid var(--dba-border);border-radius:12px">
+  <table id="inc-table" style="width:100%;border-collapse:collapse;min-width:600px">
+    <thead id="inc-thead"></thead>
+    <tbody id="inc-tbody"></tbody>
+  </table>
+</div>
+
+<style>
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+
+<script>
+const INC_SERVERS = [
+  {% for s in servers %}
+  {id:{{s.id}}, name:"{{s.name}}", engine:"{{s.db_type.value|lower}}", role:"{{s.role.value}}", host:"{{s.hostname or s.ip_address}}:{{s.port}}", project:"{{s.project.name if s.project else '—'}}"},
+  {% endfor %}
+];
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/incident.js') }}?v={{ range(10000,99999)|random }}"></script>
+{% endblock %}

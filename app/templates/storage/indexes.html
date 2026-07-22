@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}{{ table_name }} indexes - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<nav class="small mb-2">
+    <a href="{{ url_for('storage.index') }}">Storage &amp; Growth</a>
+    <span class="text-muted"> / </span>
+    <a href="{{ url_for('storage.all_databases', server_id=server.id) }}">{{ server.name }}</a>
+    <span class="text-muted"> / </span>
+    <a href="{{ url_for('storage.database_tables', server_id=server.id, db_name=db_name) }}">{{ db_name }}</a>
+    <span class="text-muted"> / </span>
+    <span>{{ table_name }} indexes</span>
+</nav>
+
+{% set unused_count = indexes|selectattr('unused')|list|length %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+        <div class="dba-page-title">Indexes on {{ db_name }}.{{ table_name }}</div>
+        {% set method = (indexes|selectattr('usage_method')|map(attribute='usage_method')|first) %}
+        {% if method %}
+        <div class="dba-page-sub">Usage via <strong>{{ method }}</strong> — counters reset on server restart; verify over a full business cycle before dropping anything.</div>
+        {% else %}
+        <div class="dba-page-sub">Usage stats unavailable on this server (no performance_schema / userstat / $indexStats access).</div>
+        {% endif %}
+    </div>
+    <div class="d-flex gap-2">
+        {% if unused_count %}<span class="dba-badge-a">{{ unused_count }} unused</span>{% endif %}
+        <span class="badge text-bg-secondary">{{ indexes|length }} total</span>
+    </div>
+</div>
+
+{% if error %}
+<div class="alert alert-danger">Could not load indexes: {{ error }}</div>
+{% else %}
+
+<div class="dba-metric-card" style="padding:0;overflow:hidden">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0" style="font-size:12px">
+            <thead>
+                <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+                    <th style="padding-left:16px">Index name</th>
+                    <th>Columns</th>
+                    <th>Type</th>
+                    <th>Properties</th>
+                    <th class="text-end">Size</th>
+                    <th class="text-end">Cardinality</th>
+                    <th class="text-end" title="Rows fetched via this index (COUNT_FETCH)">Reads</th>
+                    <th class="text-end" title="Index maintenance: INSERT + UPDATE + DELETE operations">Write cost</th>
+                    <th class="text-end" style="padding-right:16px">Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for idx in indexes %}
+                <tr {% if idx.unused %}style="background:var(--dba-amber-bg)"{% endif %}>
+                    <td style="padding-left:16px">
+                        <code>{{ idx.name }}</code>
+                        {% if idx.unique %}<span class="dba-badge-g ms-1">unique</span>{% endif %}
+                    </td>
+                    <td style="font-family:monospace;font-size:11px">{{ idx.columns | join(', ') if idx.columns else (idx.definition or "—") }}</td>
+                    <td>{{ idx.index_type or "—" }}</td>
+                    <td>
+                        {% for p in idx.properties or [] %}
+                        <span class="badge" style="font-size:9px;background:var(--dba-bg-hover);color:var(--dba-text-3)">{{ p }}</span>
+                        {% else %}—{% endfor %}
+                    </td>
+                    <td class="text-end">{{ (idx.size_mb ~ " MB") if idx.size_mb is not none else "—" }}</td>
+                    <td class="text-end">{{ "{:,}".format(idx.cardinality) if idx.cardinality is not none else "—" }}</td>
+                    <td class="text-end">
+                        {% if idx.usage_ops is defined and idx.usage_ops is not none %}
+                            <span style="font-weight:500">{{ "{:,}".format(idx.usage_ops) }}</span>
+                            {% if idx.unused %}
+                            <div><span class="dba-badge-r">UNUSED</span></div>
+                            {% endif %}
+                        {% else %}—{% endif %}
+                    </td>
+                    <td class="text-end">
+                        {% if idx.write_ops is defined and idx.write_ops is not none %}
+                            <div style="font-weight:500">{{ "{:,}".format(idx.write_ops) }}</div>
+                            {% if idx.unused and idx.write_ops > 0 %}
+                            <div style="font-size:10px;color:var(--dba-red)">wasted — never read</div>
+                            {% elif idx.writes_per_read is not none and idx.writes_per_read >= 100 %}
+                            <div style="font-size:10px;color:var(--dba-amber)">{{ "{:,}".format(idx.writes_per_read) }} writes per read</div>
+                            {% elif idx.writes_per_read is not none and idx.writes_per_read > 0 %}
+                            <div style="font-size:10px;color:var(--dba-text-4)">{{ "{:,}".format(idx.writes_per_read) }} w/r</div>
+                            {% endif %}
+                        {% else %}—{% endif %}
+                    </td>
+                    <td class="text-end" style="padding-right:16px">
+                        {% if idx.drop_command %}
+                        <button class="btn btn-sm btn-outline-secondary py-0 px-1 idx-copy-btn"
+                                title="Copy drop command"
+                                data-cmd="{{ idx.drop_command }}">
+                            <i class="ti ti-copy" style="font-size:12px" aria-hidden="true"></i>
+                        </button>
+                        {% else %}—{% endif %}
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="9" class="text-center py-4" style="color:var(--dba-text-4)">No indexes found on this table.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener('click', function(e) {
+    const btn = e.target.closest('.idx-copy-btn');
+    if (!btn) return;
+    const cmd = btn.dataset.cmd || '';
+    navigator.clipboard.writeText(cmd).then(function() {
+        btn.textContent = '✓';
+        setTimeout(function() {
+            btn.innerHTML = '<i class="ti ti-copy" style="font-size:12px" aria-hidden="true"></i>';
+        }, 1200);
+    }).catch(function() { prompt('Copy:', cmd); });
+});
+</script>
+{% endblock %}

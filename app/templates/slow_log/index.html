@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Log Analyzer - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="mb-3">
+    <div class="dba-page-title">Log Analyzer</div>
+    <div class="dba-page-sub">SSH into a DB host, filter its slow/query log by time range on the server side, copy back only the slice, and parse it — MySQL slow log &amp; MongoDB log formats.</div>
+</div>
+
+<div class="dba-metric-card" style="max-width: 860px; padding: 22px;">
+    <div>
+
+        <div id="wiz-steps" class="d-flex align-items-center gap-0 mb-4">
+            <div class="wiz-step active" id="step-dot-1">
+                <div class="wiz-step-circle">1</div>
+                <span class="wiz-step-label">Connection</span>
+            </div>
+            <div class="wiz-step-line"></div>
+            <div class="wiz-step" id="step-dot-2">
+                <div class="wiz-step-circle">2</div>
+                <span class="wiz-step-label">Log file</span>
+            </div>
+            <div class="wiz-step-line"></div>
+            <div class="wiz-step" id="step-dot-3">
+                <div class="wiz-step-circle">3</div>
+                <span class="wiz-step-label">Time range</span>
+            </div>
+            <div class="wiz-step-line"></div>
+            <div class="wiz-step" id="step-dot-4">
+                <div class="wiz-step-circle">4</div>
+                <span class="wiz-step-label">Processing</span>
+            </div>
+            <div class="wiz-step-line"></div>
+            <div class="wiz-step" id="step-dot-5">
+                <div class="wiz-step-circle">5</div>
+                <span class="wiz-step-label">Results</span>
+            </div>
+        </div>
+
+        <div id="step-1">
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <label class="form-label small">Server</label>
+                    <select id="server-select" class="form-select">
+                        <option value="">-- select server --</option>
+                        {% for s in servers %}
+                        <option value="{{ s.id }}"
+                                data-host="{{ s.hostname or s.ip_address }}"
+                                data-type="{{ s.db_type.value }}">
+                            {{ s.project.name }} / {{ s.name }} ({{ s.db_type.value }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small">SSH host</label>
+                    <input type="text" id="ssh-host" class="form-control" placeholder="10.0.0.1">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small">SSH port</label>
+                    <input type="number" id="ssh-port" class="form-control" value="22">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label small">SSH username</label>
+                    <input type="text" id="ssh-user" class="form-control" placeholder="ubuntu">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label small">SSH password</label>
+                    <input type="password" id="ssh-password" class="form-control" autocomplete="off">
+                </div>
+            </div>
+            <div id="step1-message" class="small mb-3"></div>
+            <div class="d-flex justify-content-end">
+                <button class="btn btn-primary" onclick="wizStep1()">Test connection</button>
+            </div>
+        </div>
+
+        <div id="step-2" style="display:none">
+            <div class="alert alert-secondary py-2 small mb-3" id="step2-config-info"></div>
+            <div class="mb-3">
+                <label class="form-label small">Log file path</label>
+                <div class="d-flex gap-2">
+                    <input type="text" id="log-file-path" class="form-control font-monospace" placeholder="/var/log/mysql/mysql-slow.log">
+                    <button class="btn btn-outline-secondary" onclick="autoDetectLog()">Auto-detect</button>
+                </div>
+            </div>
+            <div id="file-info-panel" style="display:none">
+                <div class="row g-2 mb-3">
+                    <div class="col-md-3">
+                        <div class="bg-light rounded p-2 text-center">
+                            <div class="small text-muted">Log file size</div>
+                            <div class="fw-medium" id="fi-size">—</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="bg-light rounded p-2 text-center">
+                            <div class="small text-muted">Server free disk</div>
+                            <div class="fw-medium" id="fi-server-free">—</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="bg-light rounded p-2 text-center">
+                            <div class="small text-muted">Container free disk</div>
+                            <div class="fw-medium" id="fi-local-free">—</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="bg-light rounded p-2 text-center">
+                            <div class="small text-muted">Status</div>
+                            <div class="fw-medium" id="fi-status">—</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="fi-note" class="small mb-3"></div>
+            </div>
+            <div id="step2-message" class="small mb-3"></div>
+            <div class="d-flex justify-content-between">
+                <button class="btn btn-outline-secondary" onclick="goStep(1)">Back</button>
+                <button class="btn btn-primary" id="step2-next" onclick="wizStep2Next()">Continue</button>
+            </div>
+        </div>
+
+        <div id="step-3" style="display:none">
+            <div class="row g-3 mb-3">
+                <div class="col-md-4">
+                    <label class="form-label small">Time period</label>
+                    <select id="period-select" class="form-select" onchange="updateEstimate()">
+                        <option value="1">Last 1 hour</option>
+                        <option value="6">Last 6 hours</option>
+                        <option value="24" selected>Last 24 hours</option>
+                        <option value="48">Last 48 hours</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small" id="min-time-label">Min query time (sec)</label>
+                    <input type="number" id="min-query-time" class="form-control" value="1" min="0.1" step="0.1" onchange="updateEstimate()">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small">Max queries to keep</label>
+                    <input type="number" id="max-queries" class="form-control" value="5000" min="100">
+                </div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label small">Command that will run on server</label>
+                <div class="bg-light border rounded p-2 font-monospace small" id="grep-preview" style="word-break:break-all">—</div>
+            </div>
+            <div class="row g-2 mb-3" id="estimate-panel" style="display:none">
+                <div class="col-md-6">
+                    <div class="bg-light rounded p-2 text-center">
+                        <div class="small text-muted">Estimated queries</div>
+                        <div class="fw-medium" id="est-queries">—</div>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="bg-light rounded p-2 text-center">
+                        <div class="small text-muted">Estimated output size</div>
+                        <div class="fw-medium" id="est-size">—</div>
+                    </div>
+                </div>
+            </div>
+            <div id="step3-message" class="small mb-3"></div>
+            <div class="d-flex justify-content-between">
+                <button class="btn btn-outline-secondary" onclick="goStep(2)">Back</button>
+                <button class="btn btn-primary" onclick="wizStep3()">Run on server</button>
+            </div>
+        </div>
+
+        <div id="step-4" style="display:none">
+            <div id="progress-steps" class="mb-3"></div>
+            <div id="step4-message" class="small"></div>
+            <div class="d-flex justify-content-between mt-3">
+                <span class="small text-muted" id="step4-status-text">Processing...</span>
+            </div>
+        </div>
+
+        <div id="step-5" style="display:none">
+            <div id="results-summary" class="row g-2 mb-3"></div>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <div class="small fw-medium text-muted text-uppercase" style="letter-spacing:.05em">Top slow patterns</div>
+                <div class="d-flex gap-2">
+                    <select class="form-select form-select-sm" id="sort-select" onchange="renderPatterns()" style="width:auto">
+                        <option value="total_sec">Sort: total time</option>
+                        <option value="avg_sec">Sort: avg time</option>
+                        <option value="exec_count">Sort: call count</option>
+                        <option value="no_index_count">Sort: no-index count</option>
+                    </select>
+                    <a id="export-btn" href="#" class="btn btn-sm btn-outline-secondary">Export CSV</a>
+                </div>
+            </div>
+            <div id="patterns-list"></div>
+            <div class="d-flex justify-content-between align-items-center mt-3">
+                <span class="small text-muted" id="result-file-info"></span>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-sm btn-outline-danger" onclick="cleanupJob()">Delete local file</button>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="goStep(1)">Run again</button>
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/slow_log.js') }}"></script>
+{% endblock %}

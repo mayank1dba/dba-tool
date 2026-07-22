@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Databases on {{ server.name }} - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<nav class="small mb-2">
+    <a href="{{ url_for('storage.index') }}">Storage &amp; Growth</a>
+    <span class="text-muted"> / </span>
+    <span>{{ server.name }}</span>
+    <span class="text-muted"> / </span>
+    <span>Databases</span>
+</nav>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <div class="dba-page-title">Databases on {{ server.name }}</div>
+        <div class="small text-muted">{{ server.project.name }} &middot; {{ server.hostname or server.ip_address }}:{{ server.port }}</div>
+    </div>
+    <span class="badge text-bg-secondary">{{ databases|length }} total</span>
+</div>
+
+{% if error %}
+<div class="alert alert-danger">Could not load databases: {{ error }}</div>
+{% else %}
+
+{% set max_size = (databases | map(attribute='size_mb') | max) if databases else 1 %}
+
+<div class="dba-metric-card" style="padding:0;overflow:hidden">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Database</th>
+                    <th style="width: 35%;">Relative size</th>
+                    <th class="text-end">Size</th>
+                    <th class="text-end">Tables</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for db in databases %}
+                <tr>
+                    <td>{{ db.name }}</td>
+                    <td>
+                        <div class="progress" style="height: 6px;">
+                            <div class="progress-bar" role="progressbar"
+                                 style="width: {{ ((db.size_mb / max_size) * 100) | round(1) }}%;"></div>
+                        </div>
+                    </td>
+                    <td class="text-end">
+                        {% if db.size_mb >= 1024 %}{{ (db.size_mb / 1024) | round(2) }} GB
+                        {% else %}{{ db.size_mb }} MB{% endif %}
+                    </td>
+                    <td class="text-end">{{ db.table_count if db.table_count is not none else "—" }}</td>
+                    <td class="text-end">
+                        <a href="{{ url_for('storage.database_tables', server_id=server.id, db_name=db.name) }}"
+                           class="btn btn-sm btn-outline-primary">View tables</a>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="5" class="text-center text-muted py-4">No databases found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

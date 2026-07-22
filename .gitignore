@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.env
+logs/*.log
+logs/*/
+logs/.meta/
+logs/.jobs/
+backups/*
+!backups/.gitkeep
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.claude/settings.local.json

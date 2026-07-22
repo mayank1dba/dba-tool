@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}Servers - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <div class="dba-page-title">Servers</div>
+        <div class="dba-page-sub">All registered database servers across projects. Row click opens edit.</div>
+    </div>
+    <a href="{{ url_for('servers.create_server') }}" class="btn btn-primary btn-sm d-flex align-items-center gap-1">
+        <i class="ti ti-plus" aria-hidden="true"></i> New Server
+    </a>
+</div>
+
+{% set eng_counts = {} %}
+{% for s in servers %}{% if eng_counts.update({s.db_type.value: eng_counts.get(s.db_type.value, 0) + 1}) %}{% endif %}{% endfor %}
+{% set pmm_mapped = servers|selectattr('pmm_node_name')|list|length %}
+
+<div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+    <div class="dba-kpi" style="min-width:110px;cursor:default;padding:8px 12px">
+        <div class="dba-kpi-label"><i class="ti ti-server" aria-hidden="true"></i>Total</div>
+        <div class="dba-kpi-val" style="font-size:18px">{{ servers|length }}</div>
+    </div>
+    {% for eng, cnt in eng_counts.items() %}
+    <div class="dba-kpi" style="min-width:110px;cursor:default;padding:8px 12px">
+        <div class="dba-kpi-label">{{ eng }}</div>
+        <div class="dba-kpi-val" style="font-size:18px">{{ cnt }}</div>
+    </div>
+    {% endfor %}
+    <div class="dba-kpi" style="min-width:130px;cursor:default;padding:8px 12px">
+        <div class="dba-kpi-label"><i class="ti ti-chart-bar" style="color:{{ 'var(--dba-green)' if pmm_mapped == servers|length and servers else 'var(--dba-amber)' }}" aria-hidden="true"></i>PMM mapped</div>
+        <div class="dba-kpi-val" style="font-size:18px;color:{{ 'var(--dba-green)' if pmm_mapped == servers|length and servers else 'var(--dba-amber)' }}">{{ pmm_mapped }}/{{ servers|length }}</div>
+    </div>
+
+    <div class="ms-auto d-flex align-items-center gap-2 flex-wrap">
+        <form method="get" class="d-flex">
+            <select name="project_id" class="form-select form-select-sm" onchange="this.form.submit()" style="min-width:150px">
+                <option value="">All Projects</option>
+                {% for p in projects %}
+                <option value="{{ p.id }}" {% if selected_project_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+                {% endfor %}
+            </select>
+        </form>
+        <select id="f-engine" class="form-select form-select-sm" onchange="filterServers()" style="min-width:120px">
+            <option value="">All engines</option>
+            {% for eng in eng_counts.keys() %}<option value="{{ eng|lower }}">{{ eng }}</option>{% endfor %}
+        </select>
+        <select id="f-env" class="form-select form-select-sm" onchange="filterServers()" style="min-width:130px">
+            <option value="">All environments</option>
+            <option value="production">Production</option>
+            <option value="staging">Staging</option>
+            <option value="development">Development</option>
+        </select>
+        <div class="dba-topbar-search" style="width:200px">
+            <i class="ti ti-search" aria-hidden="true"></i>
+            <input id="f-text" type="text" placeholder="Search…" oninput="filterServers()"
+                   style="border:none;background:transparent;outline:none;flex:1;font-size:12px;color:var(--dba-text-1)">
+        </div>
+    </div>
+</div>
+
+<div class="dba-metric-card" style="padding:0;overflow:hidden">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0" style="font-size:12px">
+            <thead>
+                <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+                    <th style="padding-left:16px">Server</th>
+                    <th>Project</th>
+                    <th>Role</th>
+                    <th>Environment</th>
+                    <th>Host</th>
+                    <th>PMM</th>
+                    <th style="width:50px;text-align:center">Status</th>
+                    <th class="text-end" style="padding-right:16px">Actions</th>
+                </tr>
+            </thead>
+            <tbody id="srv-tbody">
+                {% for server in servers %}
+                {% set eng = server.db_type.value|lower %}
+                <tr class="srv-row" style="cursor:pointer"
+                    data-engine="{{ eng }}" data-env="{{ server.environment.value|lower }}"
+                    data-text="{{ server.name|lower }} {{ server.project.name|lower }} {{ (server.hostname or '')|lower }} {{ (server.ip_address or '')|lower }} {{ (server.tags or '')|lower }}"
+                    onclick="window.location='{{ url_for('servers.server_detail', server_id=server.id) }}'">
+                    <td style="padding-left:16px">
+                        <div class="d-flex align-items-center gap-2">
+                            <div class="dba-risk-icon" style="width:30px;height:30px;border-radius:7px;font-weight:600;font-size:11px;
+                                 background:{{ 'var(--dba-blue-bg)' if 'mysql' in eng or 'maria' in eng else 'var(--dba-green-bg)' if eng == 'mongodb' else 'rgba(124,58,237,.1)' }};
+                                 color:{{ 'var(--dba-blue)' if 'mysql' in eng or 'maria' in eng else 'var(--dba-green)' if eng == 'mongodb' else 'var(--dba-purple)' }}">
+                                {{ 'My' if eng == 'mysql' else 'Ma' if eng == 'mariadb' else 'Mo' if eng == 'mongodb' else 'Pg' }}
+                            </div>
+                            <div>
+                                <div style="font-weight:500;color:var(--dba-text-1)">{{ server.name }}</div>
+                                {% if server.tags %}<div style="font-size:10px;color:var(--dba-text-4)">{{ server.tags }}</div>{% endif %}
+                            </div>
+                        </div>
+                    </td>
+                    <td style="color:var(--dba-text-3)">{{ server.project.name }}</td>
+                    <td>
+                        {% if server.role.value|lower == 'primary' %}
+                        <span class="dba-badge-b">{{ server.role.value }}</span>
+                        {% else %}
+                        <span class="badge" style="font-size:10px;background:var(--dba-bg-hover);color:var(--dba-text-3);font-weight:500">{{ server.role.value }}</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if server.environment.value|lower == 'production' %}
+                        <span class="dba-badge-r" style="background:var(--dba-red-bg)">Production</span>
+                        {% else %}
+                        <span class="badge" style="font-size:10px;background:var(--dba-bg-hover);color:var(--dba-text-3)">{{ server.environment.value }}</span>
+                        {% endif %}
+                    </td>
+                    <td><code style="font-size:11px">{{ server.hostname or server.ip_address }}:{{ server.port }}</code></td>
+                    <td>
+                        {% if server.pmm_node_name %}
+                        <span class="dba-badge-g" title="{{ server.pmm_node_name }}"><i class="ti ti-check" style="font-size:10px" aria-hidden="true"></i> Mapped</span>
+                        {% else %}
+                        <span class="dba-badge-a" title="No PMM node mapped — no live metrics"><i class="ti ti-alert-triangle" style="font-size:10px" aria-hidden="true"></i> Not mapped</span>
+                        {% endif %}
+                    </td>
+                    <td style="text-align:center">
+                        {% if server.is_active %}
+                        <span class="sd-tl sd-tl-ok" title="Active"></span>
+                        {% else %}
+                        <span class="badge text-bg-secondary" style="font-size:10px">Inactive</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end" style="padding-right:16px" onclick="event.stopPropagation()">
+                        <a href="{{ url_for('query_monitor.index', project_id=server.project_id) }}"
+                           class="btn btn-sm btn-outline-secondary py-0 px-1" title="Runtime queries">
+                            <i class="ti ti-activity" style="font-size:13px" aria-hidden="true"></i>
+                        </a>
+                        <a href="{{ url_for('servers.edit_server', server_id=server.id) }}"
+                           class="btn btn-sm btn-outline-secondary py-0 px-1" title="Edit">
+                            <i class="ti ti-pencil" style="font-size:13px" aria-hidden="true"></i>
+                        </a>
+                        <form action="{{ url_for('servers.delete_server', server_id=server.id) }}" method="post" class="d-inline"
+                              onsubmit="return confirm('Delete server {{ server.name }}?');">
+                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Delete">
+                                <i class="ti ti-trash" style="font-size:13px" aria-hidden="true"></i>
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="8" class="text-center py-5" style="color:var(--dba-text-4)">
+                    No servers yet. <a href="{{ url_for('servers.create_server') }}">Add your first server</a>.
+                </td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+<div class="mt-2" style="font-size:11px;color:var(--dba-text-4)" id="srv-count-label"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function filterServers() {
+    const eng = document.getElementById('f-engine').value;
+    const env = document.getElementById('f-env').value;
+    const txt = document.getElementById('f-text').value.trim().toLowerCase();
+    let shown = 0, total = 0;
+    document.querySelectorAll('.srv-row').forEach(r => {
+        total++;
+        const ok = (!eng || r.dataset.engine === eng)
+                && (!env || r.dataset.env === env)
+                && (!txt || r.dataset.text.includes(txt));
+        r.style.display = ok ? '' : 'none';
+        if (ok) shown++;
+    });
+    document.getElementById('srv-count-label').textContent =
+        (eng || env || txt) ? `Showing ${shown} of ${total} servers` : '';
+}
+</script>
+{% endblock %}

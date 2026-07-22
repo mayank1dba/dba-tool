@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}Projects - DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <div class="dba-page-title">Projects</div>
+        <div class="dba-page-sub">Customer environments grouped by project — each project owns its servers.</div>
+    </div>
+    <a href="{{ url_for('projects.create_project') }}" class="btn btn-primary btn-sm d-flex align-items-center gap-1">
+        <i class="ti ti-plus" aria-hidden="true"></i> New Project
+    </a>
+</div>
+
+<div class="row g-2 mb-3">
+    <div class="col-auto">
+        <div class="dba-kpi" style="min-width:130px;cursor:default">
+            <div class="dba-kpi-label"><i class="ti ti-folder" aria-hidden="true"></i>Projects</div>
+            <div class="dba-kpi-val">{{ projects|length }}</div>
+        </div>
+    </div>
+    <div class="col-auto">
+        <div class="dba-kpi" style="min-width:130px;cursor:default">
+            <div class="dba-kpi-label"><i class="ti ti-circle-check" style="color:var(--dba-green)" aria-hidden="true"></i>Active</div>
+            <div class="dba-kpi-val" style="color:var(--dba-green)">{{ projects|selectattr('is_active')|list|length }}</div>
+        </div>
+    </div>
+    <div class="col-auto">
+        <div class="dba-kpi" style="min-width:130px;cursor:default">
+            <div class="dba-kpi-label"><i class="ti ti-server" aria-hidden="true"></i>Total servers</div>
+            <div class="dba-kpi-val">{{ total_servers }}</div>
+        </div>
+    </div>
+    <div class="col d-flex align-items-end justify-content-end">
+        <div class="dba-topbar-search" style="width:260px" onclick="document.getElementById('proj-search').focus()">
+            <i class="ti ti-search" aria-hidden="true"></i>
+            <input id="proj-search" type="text" placeholder="Search projects…" oninput="filterProjects(this.value)"
+                   style="border:none;background:transparent;outline:none;flex:1;font-size:12px;color:var(--dba-text-1)">
+        </div>
+    </div>
+</div>
+
+<div class="row g-3" id="proj-grid">
+    {% for project in projects %}
+    {% set st = stats[project.id] %}
+    <div class="col-md-6 col-xl-4 proj-card-wrap" data-name="{{ project.name|lower }} {{ (project.owner or '')|lower }}">
+        <div class="dba-metric-card h-100 d-flex flex-column" style="padding:16px">
+            <div class="d-flex align-items-start justify-content-between mb-1">
+                <div class="d-flex align-items-center gap-2">
+                    <div class="dba-risk-icon" style="width:34px;height:34px;background:var(--dba-blue-bg);border-radius:8px">
+                        <i class="ti ti-folder" style="font-size:16px;color:var(--dba-blue)" aria-hidden="true"></i>
+                    </div>
+                    <div>
+                        <a href="{{ url_for('servers.list_servers', project_id=project.id) }}"
+                           style="font-size:14px;font-weight:600;color:var(--dba-text-1);text-decoration:none">{{ project.name }}</a>
+                        <div style="font-size:10px;color:var(--dba-text-4)">
+                            {% if project.owner %}<i class="ti ti-user" style="font-size:10px" aria-hidden="true"></i> {{ project.owner }}{% else %}No owner{% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% if project.is_active %}
+                <span class="dba-badge-g">Active</span>
+                {% else %}
+                <span class="badge text-bg-secondary" style="font-size:10px">Inactive</span>
+                {% endif %}
+            </div>
+
+            {% if project.description %}
+            <div style="font-size:11px;color:var(--dba-text-3);margin:6px 0 2px;line-height:1.5">{{ project.description }}</div>
+            {% endif %}
+
+            <div class="d-flex flex-wrap gap-1 mt-2">
+                <span class="dba-badge-b"><i class="ti ti-server" style="font-size:10px" aria-hidden="true"></i> {{ st.server_count }} server{{ 's' if st.server_count != 1 }}</span>
+                {% for eng, cnt in st.engines.items() %}
+                <span class="badge" style="font-size:10px;background:var(--dba-bg-hover);color:var(--dba-text-3);font-weight:500">{{ eng }} {{ cnt }}</span>
+                {% endfor %}
+                {% for env, cnt in st.envs.items() %}
+                <span class="badge" style="font-size:10px;background:var(--dba-bg-hover);color:var(--dba-text-4);font-weight:400">{{ env }} {{ cnt }}</span>
+                {% endfor %}
+                {% if st.server_count > 0 %}
+                <span class="{{ 'dba-badge-g' if st.pmm_mapped == st.server_count else 'dba-badge-a' }}"
+                      title="Servers mapped to a PMM node">
+                    <i class="ti ti-chart-bar" style="font-size:10px" aria-hidden="true"></i> PMM {{ st.pmm_mapped }}/{{ st.server_count }}
+                </span>
+                {% endif %}
+            </div>
+
+            <div class="d-flex align-items-center gap-3 mt-auto pt-3" style="border-top:1px solid var(--dba-border);margin-top:12px!important">
+                <a class="dba-smore" href="{{ url_for('servers.list_servers', project_id=project.id) }}"><i class="ti ti-server" style="font-size:11px" aria-hidden="true"></i> Servers</a>
+                <a class="dba-smore" href="{{ url_for('query_monitor.index', project_id=project.id) }}"><i class="ti ti-activity" style="font-size:11px" aria-hidden="true"></i> Runtime</a>
+                <a class="dba-smore" href="{{ url_for('health.index') }}"><i class="ti ti-heartbeat" style="font-size:11px" aria-hidden="true"></i> Health</a>
+                <span class="ms-auto d-flex gap-2">
+                    <a href="{{ url_for('projects.edit_project', project_id=project.id) }}" class="dba-smore" title="Edit"><i class="ti ti-pencil" style="font-size:13px" aria-hidden="true"></i></a>
+                    <form action="{{ url_for('projects.delete_project', project_id=project.id) }}" method="post" class="d-inline"
+                          onsubmit="return confirm('Delete project {{ project.name }}? This also removes its servers.');">
+                        <button type="submit" class="btn btn-link p-0 border-0" style="color:var(--dba-red);font-size:13px;line-height:1" title="Delete">
+                            <i class="ti ti-trash" aria-hidden="true"></i>
+                        </button>
+                    </form>
+                </span>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="col-12">
+        <div class="dba-metric-card text-center py-5">
+            <i class="ti ti-folder-plus" style="font-size:32px;color:var(--dba-text-4)" aria-hidden="true"></i>
+            <div style="font-size:13px;color:var(--dba-text-3);margin-top:8px">No projects yet.</div>
+            <a href="{{ url_for('projects.create_project') }}" class="btn btn-primary btn-sm mt-3">Create your first project</a>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function filterProjects(q) {
+    q = q.trim().toLowerCase();
+    document.querySelectorAll('.proj-card-wrap').forEach(el => {
+        el.style.display = !q || el.dataset.name.includes(q) ? '' : 'none';
+    });
+}
+</script>
+{% endblock %}
