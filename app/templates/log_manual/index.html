@@ -128,6 +128,9 @@
     <button class="lm-tab" onclick="lmTab('queries',this)">
       <i class="ti ti-list-numbers" aria-hidden="true"></i> Slow queries
     </button>
+    <button class="lm-tab" onclick="lmTab('top-individual',this)">
+      <i class="ti ti-flame" aria-hidden="true"></i> Top 100 Slow Queries
+    </button>
     <button class="lm-tab" onclick="lmTab('timeline',this)">
       <i class="ti ti-chart-bar" aria-hidden="true"></i> Timeline
     </button>
@@ -186,6 +189,49 @@
       <span class="badge bg-success" style="font-size:9px">&nbsp;</span> Used an index (fast path)
       &nbsp;&nbsp;<span class="badge bg-danger" style="font-size:9px">&nbsp;</span> Full scan / COLLSCAN (slow — needs an index)
       &nbsp;&nbsp;<span class="badge bg-secondary" style="font-size:9px">&nbsp;</span> Unknown
+    </div>
+  </div>
+
+  <!-- top 100 individual slow queries tab -->
+  <div id="tab-top-individual" class="lm-panel" style="display:none">
+    <div style="font-size:11px;color:var(--dba-text-3);background:var(--dba-bg-hover);
+                border-radius:8px;padding:10px 12px;margin-bottom:10px;line-height:1.6">
+      <i class="ti ti-flame" aria-hidden="true"></i>
+      These are the <strong>100 individual slowest single executions</strong> — not grouped by
+      pattern — shown with their <strong>real values</strong>, so you can see exactly what made a
+      specific one slow (for example, an unusually wide date range or an uncommon filter combination).
+    </div>
+    <div class="d-flex gap-2 align-items-center mb-2 flex-wrap">
+      <select class="form-select form-select-sm" style="width:auto;font-size:11px"
+              onchange="lmFilterIndOp(this.value)" id="lm-ind-op-filter">
+        <option value="">All operations</option>
+        <option>find</option><option>aggregate</option><option>update</option>
+        <option>insert</option><option>getMore</option>
+        <option>SELECT</option><option>UPDATE</option><option>DELETE</option>
+      </select>
+      <input type="text" class="form-control form-control-sm" style="width:220px;font-size:11px"
+             placeholder="Search query…" oninput="lmSearchIndQuery(this.value)">
+      <span id="lm-ind-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+    </div>
+    <div style="border:1px solid var(--dba-border);border-radius:10px;overflow:hidden">
+      <table class="table table-sm table-hover mb-0" style="font-size:11px" id="lm-ind-table">
+        <thead style="background:var(--dba-bg-hover)">
+          <tr>
+            <th style="width:28px">#</th>
+            <th>Query (real values)</th>
+            <th>Namespace</th>
+            <th>Op</th>
+            <th>Duration</th>
+            <th>Scanned &rarr; Returned</th>
+            <th>Index</th>
+            <th>When</th>
+          </tr>
+        </thead>
+        <tbody id="lm-ind-tbody"></tbody>
+      </table>
+    </div>
+    <div style="font-size:10px;color:var(--dba-text-4);margin-top:6px">
+      Click a row to see the full, untruncated query. Same index legend as the Slow queries tab above.
     </div>
   </div>
 

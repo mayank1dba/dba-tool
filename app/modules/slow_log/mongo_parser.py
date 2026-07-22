@@ -86,6 +86,7 @@ def _parse_entry(doc: dict) -> dict | None:
 
     # Build a readable query summary from the command document
     query_summary = _build_query_summary(op_type, collection, command, attr)
+    query_full    = _build_query_display(op_type, collection, command, attr)
 
     return {
         "timestamp": timestamp_str,
@@ -93,6 +94,7 @@ def _parse_entry(doc: dict) -> dict | None:
         "collection": collection,
         "operation": op_type,
         "query": query_summary,
+        "query_full": query_full,
         "query_time": round(duration_ms / 1000, 3),
         "keys_examined": keys_examined,
         "docs_examined": docs_examined,
@@ -137,6 +139,57 @@ def _build_query_summary(op_type: str, collection: str, command: dict, attr: dic
             return f"{op_type} {collection}"
     except Exception:  # noqa: BLE001
         return f"{op_type} {collection}"
+
+
+def _build_query_display(op_type: str, collection: str, command: dict, attr: dict) -> str:
+    """
+    Like _build_query_summary, but keeps real filter values instead of
+    masking them with `?` — used to show the actual query that ran for a
+    specific slow execution (see log_manual's "Top 100 Slow Queries" tab),
+    as opposed to the masked fingerprint used for pattern grouping.
+    """
+    try:
+        if op_type in ("find", "getMore"):
+            filter_doc = command.get("filter", command.get("query", {}))
+            return f"{op_type} {collection} {_stringify_doc(filter_doc)}"
+
+        elif op_type in ("update", "findAndModify"):
+            updates = command.get("updates", [{}])
+            q = updates[0].get("q", {}) if updates else {}
+            return f"{op_type} {collection} {_stringify_doc(q)}"
+
+        elif op_type in ("insert", "delete"):
+            docs = command.get("documents", command.get("deletes", [{}]))
+            q = docs[0].get("q", {}) if docs else {}
+            return f"{op_type} {collection} {_stringify_doc(q)}"
+
+        elif op_type == "aggregate":
+            pipeline = command.get("pipeline", [])
+            return f"aggregate {collection} {_stringify_doc({'pipeline': pipeline[:5]})}"
+
+        elif op_type == "count":
+            q = command.get("query", {})
+            return f"count {collection} {_stringify_doc(q)}"
+
+        else:
+            return f"{op_type} {collection}"
+    except Exception:  # noqa: BLE001
+        return f"{op_type} {collection}"
+
+
+def _stringify_doc(doc) -> str:
+    """
+    Render a MongoDB document with its REAL values (not masked) for
+    display. Capped generously — a safety net against a pathologically
+    large embedded document/array, not a privacy measure.
+    """
+    if not isinstance(doc, dict):
+        return "{}"
+    try:
+        s = json.dumps(doc, default=str, separators=(", ", ": "))
+    except Exception:  # noqa: BLE001
+        s = str(doc)
+    return s[:2000]
 
 
 def _normalize_doc(doc) -> str:

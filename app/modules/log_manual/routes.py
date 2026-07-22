@@ -445,7 +445,7 @@ def _normalise_query(q: dict) -> dict:
         "duration_ms":   dur_ms or 0,
         "namespace":     ns,
         "op":            op,
-        "pattern":       q.get("query") or q.get("query_shape",""),
+        "pattern":       q.get("query_full") or q.get("query") or q.get("query_shape",""),
         "plan_summary":  plan,
         "index_used":    plan,
         "docs_examined": docs_ex,
@@ -537,9 +537,10 @@ def _build_result(server, engine, filepath, queries, patterns, threshold_ms, tot
             timeline[hour] = {"gte5s": 0, "1to5s": 0, "lt1s": 0}
         timeline[hour][bucket] += 1
 
-    top         = sorted(patterns, key=lambda x: x.get("total_ms", 0), reverse=True)[:100]
-    insights    = _generate_insights(engine, queries, patterns, collscans, no_limit, p99)
-    suggestions = _suggest_indexes(engine, top)
+    top             = sorted(patterns, key=lambda x: x.get("total_ms", 0), reverse=True)[:100]
+    top_individual  = sorted(queries, key=lambda q: q.get("duration_ms", 0), reverse=True)[:100]
+    insights        = _generate_insights(engine, queries, patterns, collscans, no_limit, p99)
+    suggestions     = _suggest_indexes(engine, top)
 
     return {
         "server":    server,
@@ -559,6 +560,7 @@ def _build_result(server, engine, filepath, queries, patterns, threshold_ms, tot
         },
         "timeline":          timeline,
         "top_queries":       top,
+        "top_individual_queries": top_individual,
         "insights":          insights,
         "index_suggestions": suggestions,
     }

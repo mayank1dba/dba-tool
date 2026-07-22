@@ -6,6 +6,7 @@
 let lmServers   = [];
 let lmSelected  = { server_id: null, server_name: null, engine: null, filename: null };
 let lmAllQueries = [];
+let lmTopIndividual = [];
 let lmCurrentJobId = null;
 let lmPollTimer = null;
 let lmEngFilter = '';
@@ -360,8 +361,15 @@ function lmRenderResults(data) {
 
     // Queries
     lmAllQueries = data.top_queries || [];
+    lmAllQueries.forEach((q, i) => q._idx = i);
     lmRenderQueryTable(lmAllQueries);
     lmInitTooltips(document.getElementById('tab-queries'));
+
+    // Top 100 individual slow queries (real values, not grouped by pattern)
+    lmTopIndividual = data.top_individual_queries || [];
+    lmTopIndividual.forEach((q, i) => q._idx = i);
+    lmRenderTopIndividual(lmTopIndividual);
+    lmInitTooltips(document.getElementById('tab-top-individual'));
 
     // Timeline
     lmRenderTimeline(data.timeline || {});
@@ -424,7 +432,7 @@ function lmRenderQueryTable(queries, opFilter='', search='') {
                 ? `${lmN(q.docs_examined)} &rarr; ${lmN(q.docs_returned)}`
                 : lmN(q.docs_examined))
             : '—';
-        return `<tr style="cursor:pointer" onclick="lmShowDetail(${i})">
+        return `<tr style="cursor:pointer" onclick="lmShowDetail(${q._idx})">
             <td style="color:var(--dba-text-4)">${i+1}</td>
             <td><div style="font-family:monospace;font-size:10px;color:var(--dba-text-2);
                             max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
@@ -441,9 +449,58 @@ function lmRenderQueryTable(queries, opFilter='', search='') {
     }).join('');
 }
 
+// ── top 100 individual slow queries (real values, no pattern grouping) ────
+function lmFilterIndOp(op) { lmRenderTopIndividual(lmTopIndividual, op, ''); }
+function lmSearchIndQuery(q) {
+    const op = document.getElementById('lm-ind-op-filter')?.value || '';
+    lmRenderTopIndividual(lmTopIndividual, op, q);
+}
+
+function lmRenderTopIndividual(queries, opFilter='', search='') {
+    let filtered = queries;
+    if (opFilter) filtered = filtered.filter(q =>
+        (q.op||'').toLowerCase() === opFilter.toLowerCase());
+    if (search) filtered = filtered.filter(q =>
+        (q.pattern||'').toLowerCase().includes(search.toLowerCase()));
+
+    const countEl = document.getElementById('lm-ind-count');
+    if (countEl) countEl.textContent = `${filtered.length} queries`;
+    const tbody = document.getElementById('lm-ind-tbody');
+    if (!tbody) return;
+    if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-3">No matching queries</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = filtered.slice(0,100).map((q, i) => {
+        const durC = q.duration_ms > 5000 ? 'var(--dba-red)' : q.duration_ms > 1000 ? 'var(--dba-amber)' : '';
+        const idxB = q.plan_summary === 'COLLSCAN' || q.index_used === 'COLLSCAN'
+            ? 'danger' : q.plan_summary === 'IXSCAN' || q.index_used === 'IXSCAN' ? 'success' : 'secondary';
+        const idxL = q.index_used || q.plan_summary || '—';
+        const pat  = (q.pattern||'').slice(0,70);
+        const exam = q.docs_examined
+            ? (q.docs_returned
+                ? `${lmN(q.docs_examined)} &rarr; ${lmN(q.docs_returned)}`
+                : lmN(q.docs_examined))
+            : '—';
+        return `<tr style="cursor:pointer" onclick="lmShowDetail(${q._idx},'individual')">
+            <td style="color:var(--dba-text-4)">${i+1}</td>
+            <td><div style="font-family:monospace;font-size:10px;color:var(--dba-text-2);
+                            max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
+                     title="${(q.pattern||'').replace(/"/g,'')}">${pat}</div></td>
+            <td><span class="badge bg-secondary" style="font-size:9px">${q.namespace||'—'}</span></td>
+            <td><span class="badge bg-info" style="font-size:9px">${q.op||'—'}</span></td>
+            <td style="font-weight:500;color:${durC}">${lmMs(q.duration_ms)}</td>
+            <td style="font-size:10px">${exam}</td>
+            <td><span class="badge bg-${idxB}" style="font-size:9px">${idxL}</span></td>
+            <td style="font-size:10px;color:var(--dba-text-4);font-family:monospace">${lmFormatTs(q.timestamp)}</td>
+        </tr>`;
+    }).join('');
+}
+
 // ── query detail ──────────────────────────────────────────────────────────
-function lmShowDetail(idx) {
-    const q = lmAllQueries[idx];
+function lmShowDetail(idx, source='pattern') {
+    const q = (source === 'individual' ? lmTopIndividual : lmAllQueries)[idx];
     if (!q) return;
     const isCollscan = q.plan_summary === 'COLLSCAN' || q.index_used === 'COLLSCAN';
     const efficiency = q.docs_examined && q.docs_returned && q.docs_returned > 0
