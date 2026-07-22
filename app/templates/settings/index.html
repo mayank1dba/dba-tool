@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Settings — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div class="dba-page-title">Settings</div>
+<div class="dba-page-sub mb-3">Personal display preferences — saved to your account.</div>
+
+<div class="dba-section-label">Appearance</div>
+<div class="dba-metric-card mb-3">
+  <div style="font-size:12px;color:var(--dba-text-3);margin-bottom:10px">
+    Choose a color theme. Applies instantly and follows your account to any browser.
+  </div>
+  <div id="st-theme-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">
+    {% for t in themes %}
+    <div class="st-swatch {% if current_user.theme == t %}active{% endif %}"
+         id="st-swatch-{{ t }}" data-theme="{{ t }}" onclick="stSelectTheme('{{ t }}')">
+      <div class="st-swatch-preview" data-preview="{{ t }}">
+        <span class="st-chip st-chip-bg"></span>
+        <span class="st-chip st-chip-card"></span>
+        <span class="st-chip st-chip-accent"></span>
+      </div>
+      <div class="st-swatch-label">
+        {{ theme_labels[t] }}
+        <i class="ti ti-circle-check st-swatch-check" aria-hidden="true"></i>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="dba-section-label">Contrast</div>
+<div class="dba-metric-card mb-3">
+  <div class="d-flex align-items-center justify-content-between">
+    <div>
+      <div style="font-size:13px;font-weight:500;color:var(--dba-text-1)">High contrast</div>
+      <div style="font-size:12px;color:var(--dba-text-3)">
+        Strengthens text and input borders for better readability. Works with any theme above.
+      </div>
+    </div>
+    <label class="h-toggle-wrap">
+      <input type="checkbox" id="st-contrast-toggle"
+             {% if current_user.contrast == 'high' %}checked{% endif %}
+             onchange="stSelectContrast(this.checked ? 'high' : 'normal')">
+      <span class="h-toggle"></span>
+    </label>
+  </div>
+</div>
+
+<div id="st-toast" class="st-toast" style="display:none"></div>
+{% endblock %}
+
+{% block scripts %}
+<style>
+.st-swatch {
+  border: 1.5px solid var(--dba-border); border-radius: 8px; padding: 10px;
+  cursor: pointer; transition: border-color .12s;
+}
+.st-swatch:hover { border-color: var(--dba-text-4); }
+.st-swatch.active { border-color: var(--dba-blue); }
+.st-swatch-preview {
+  display: flex; gap: 4px; height: 36px; border-radius: 6px; overflow: hidden;
+  border: 1px solid var(--dba-border); margin-bottom: 8px;
+}
+.st-chip { flex: 1; }
+.st-swatch-preview[data-preview="light"] .st-chip-bg     { background: #f6f7f9; }
+.st-swatch-preview[data-preview="light"] .st-chip-card   { background: #ffffff; }
+.st-swatch-preview[data-preview="light"] .st-chip-accent { background: #2563eb; }
+.st-swatch-preview[data-preview="dark"] .st-chip-bg      { background: #0d1117; }
+.st-swatch-preview[data-preview="dark"] .st-chip-card    { background: #161b22; }
+.st-swatch-preview[data-preview="dark"] .st-chip-accent  { background: #388bfd; }
+.st-swatch-preview[data-preview="navy"] .st-chip-bg      { background: #0a1628; }
+.st-swatch-preview[data-preview="navy"] .st-chip-card    { background: #132338; }
+.st-swatch-preview[data-preview="navy"] .st-chip-accent  { background: #4c8dff; }
+.st-swatch-preview[data-preview="slate"] .st-chip-bg     { background: #1a1d23; }
+.st-swatch-preview[data-preview="slate"] .st-chip-card   { background: #22262e; }
+.st-swatch-preview[data-preview="slate"] .st-chip-accent { background: #6c8ebf; }
+.st-swatch-label { font-size:12px; font-weight:500; color:var(--dba-text-2); display:flex; align-items:center; gap:4px }
+.st-swatch-check { display:none; color:var(--dba-blue); font-size:13px }
+.st-swatch.active .st-swatch-check { display:inline; }
+.st-toast {
+  position: fixed; bottom: 20px; right: 20px; background: var(--dba-bg-card);
+  border: 1px solid var(--dba-border); color: var(--dba-text-1); border-radius: 6px;
+  padding: 8px 14px; font-size: 12px; box-shadow: 0 4px 12px rgba(0,0,0,.15); z-index: 1050;
+}
+</style>
+<script>
+function stToast(msg, isError) {
+  const el = document.getElementById('st-toast');
+  el.textContent = msg;
+  el.style.color = isError ? 'var(--dba-red)' : 'var(--dba-text-1)';
+  el.style.display = 'block';
+  clearTimeout(window._stToastTimer);
+  window._stToastTimer = setTimeout(() => { el.style.display = 'none'; }, 2000);
+}
+
+function stCurrentContrast() {
+  return document.getElementById('st-contrast-toggle').checked ? 'high' : 'normal';
+}
+
+function stApply(theme, contrast) {
+  document.documentElement.setAttribute('data-bs-theme', theme);
+  document.documentElement.setAttribute('data-contrast', contrast);
+}
+
+function stSave(theme, contrast) {
+  fetch('/settings/api/preferences', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({theme, contrast}),
+  })
+  .then(r => {
+    if (!r.ok) throw new Error('save failed');
+    return r.json();
+  })
+  .then(() => stToast('Saved'))
+  .catch(() => stToast('Could not save preference', true));
+}
+
+function stSelectTheme(theme) {
+  document.querySelectorAll('.st-swatch').forEach(el => {
+    el.classList.toggle('active', el.dataset.theme === theme);
+  });
+  stApply(theme, stCurrentContrast());
+  stSave(theme, stCurrentContrast());
+}
+
+function stSelectContrast(contrast) {
+  const activeSwatch = document.querySelector('.st-swatch.active');
+  const theme = activeSwatch ? activeSwatch.dataset.theme : 'light';
+  stApply(theme, contrast);
+  stSave(theme, contrast);
+}
+</script>
+{% endblock %}

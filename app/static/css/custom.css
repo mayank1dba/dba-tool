@@ -2,7 +2,7 @@
    Per spec: no heavy custom UI work, no animations, fast and plain. */
 
 body {
-    background-color: #f4f6f8;
+    background-color: var(--dba-bg-main);
 }
 
 .card {
@@ -833,6 +833,12 @@ code {
 }
 [data-bs-theme="dark"] .sd-disabled-overlay{
     background:rgba(22,27,34,.85);
+}
+[data-bs-theme="navy"] .sd-disabled-overlay{
+    background:rgba(19,35,56,.85);
+}
+[data-bs-theme="slate"] .sd-disabled-overlay{
+    background:rgba(34,38,46,.85);
 }
 
 /* ── DB I/O layout ───────────────────────────────────────────── */

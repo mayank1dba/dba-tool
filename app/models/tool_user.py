@@ -46,6 +46,8 @@ class ToolUser(UserMixin, db.Model):
     is_active     = db.Column(db.Boolean, nullable=False, default=True)
     last_login    = db.Column(db.DateTime, nullable=True)
     created_at    = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    theme         = db.Column(db.String(20), nullable=False, default="light")
+    contrast      = db.Column(db.String(20), nullable=False, default="normal")
 
     def set_password(self, password: str) -> None:
         self.password_hash = generate_password_hash(password)
