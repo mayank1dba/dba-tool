@@ -6,9 +6,12 @@ Registered jobs run inside a Flask app context so they can access
 config, DB, and logging exactly like a normal request handler.
 
 Current jobs:
-  slow_log_cleanup  — delete Log Analyzer working files older than
-                      SLOW_LOG_RETENTION_DAYS (default 7, set in .env).
-                      Runs at 03:00 every night.
+  slow_log_cleanup    — delete Log Analyzer working files older than
+                        SLOW_LOG_RETENTION_DAYS (default 7, set in .env).
+                        Runs at 03:00 every night.
+  log_manual_cleanup  — delete Log Insight Manually diagnostic reports
+                        (logs/.meta/*) older than LOG_MANUAL_RETENTION_DAYS
+                        (default 30, set in .env). Runs at 03:15 every night.
 
 Adding a new job:
   1. Write a function that accepts no arguments.
@@ -59,6 +62,54 @@ def _do_slow_log_cleanup(app) -> None:
         )
 
 
+def _do_log_manual_cleanup(app) -> None:
+    """
+    Delete Log Insight Manually diagnostic reports older than
+    LOG_MANUAL_RETENTION_DAYS. Result files (logs/.meta/*_results.json) are
+    the anchor — when one expires, its paired individual-queries gz and
+    job-status file are removed with it so nothing orphaned is left behind.
+    """
+    with app.app_context():
+        retention_days = app.config.get("LOG_MANUAL_RETENTION_DAYS", 30)
+        cutoff = _time.time() - retention_days * 86400
+        logs_dir = os.path.join(app.root_path, "..", "logs")
+        meta_dir = os.path.join(logs_dir, ".meta")
+        jobs_dir = os.path.join(logs_dir, ".jobs")
+        removed = 0
+        errors = 0
+        try:
+            if os.path.isdir(meta_dir):
+                for name in os.listdir(meta_dir):
+                    if not name.endswith("_results.json"):
+                        continue
+                    fp = os.path.join(meta_dir, name)
+                    try:
+                        if not (os.path.isfile(fp) and os.path.getmtime(fp) < cutoff):
+                            continue
+                        job_id = name[:-len("_results.json")].rsplit("_", 1)[-1]
+                        os.remove(fp)
+                        removed += 1
+                        individual_fp = os.path.join(meta_dir, name[:-len("_results.json")] + "_individual.json.gz")
+                        if os.path.isfile(individual_fp):
+                            os.remove(individual_fp)
+                            removed += 1
+                        job_fp = os.path.join(jobs_dir, f"{job_id}.json")
+                        if os.path.isfile(job_fp):
+                            os.remove(job_fp)
+                            removed += 1
+                    except OSError as exc:
+                        logger.warning("cleanup: could not remove report for %s: %s", fp, exc)
+                        errors += 1
+        except OSError as exc:
+            logger.warning("cleanup: could not read .meta dir: %s", exc)
+            return
+
+        logger.info(
+            "Scheduled log-manual cleanup: %d file(s) removed (>%d days old), %d error(s)",
+            removed, retention_days, errors,
+        )
+
+
 # ── Scheduler lifecycle ──────────────────────────────────────────────
 
 def init_scheduler(app) -> None:
@@ -84,6 +135,17 @@ def init_scheduler(app) -> None:
         name="Slow-log file cleanup",
         replace_existing=True,
         misfire_grace_time=3600,   # if server was off at 03:00, run within 1h
+    )
+
+    # Log-manual diagnostic report cleanup: nightly at 03:15 server time
+    # (offset from slow_log_cleanup so they don't both hit disk at once).
+    _scheduler.add_job(
+        func=lambda: _do_log_manual_cleanup(app),
+        trigger=CronTrigger(hour=3, minute=15),
+        id="log_manual_cleanup",
+        name="Log Insight Manually report cleanup",
+        replace_existing=True,
+        misfire_grace_time=3600,
     )
 
     _scheduler.start()

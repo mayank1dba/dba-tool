@@ -35,11 +35,59 @@ document.addEventListener('DOMContentLoaded', lmLoadServers);
 function lmLoadServers() {
     fetch('/log-manual/api/servers')
         .then(r => r.json())
-        .then(data => { lmServers = data; lmRenderServerList(data); })
+        .then(data => { lmServers = data; lmRenderServerList(data); lmTryAutoResume(); })
         .catch(() => {
             document.getElementById('lm-server-list').innerHTML =
                 '<div style="font-size:12px;color:var(--dba-text-4)">Could not load servers.</div>';
         });
+}
+
+// ── resume last-viewed report ──────────────────────────────────────────────
+// The diagnostic report itself already lives on disk (logs/.meta/*) — the
+// only thing that was missing was remembering which one you were looking at
+// after navigating to another module and back. We persist that (not the
+// report data) in localStorage, and mirror it into the URL so a refresh,
+// bookmark, or shared link resumes the same report too.
+const LM_RESUME_KEY = 'lm_last_view';
+
+function lmSaveLastView(serverId, filename) {
+    try {
+        localStorage.setItem(LM_RESUME_KEY, JSON.stringify({server_id: serverId, filename}));
+    } catch (e) { /* localStorage unavailable (private mode, quota, etc.) — resume just won't persist */ }
+    try {
+        const params = new URLSearchParams({server: serverId, file: filename});
+        history.replaceState(null, '', `${window.location.pathname}?${params}`);
+    } catch (e) { /* ignore */ }
+}
+
+function lmGetResumeTarget() {
+    const params = new URLSearchParams(window.location.search);
+    const urlServer = params.get('server');
+    const urlFile   = params.get('file');
+    if (urlServer && urlFile) return {server_id: parseInt(urlServer), filename: urlFile};
+    try {
+        const saved = localStorage.getItem(LM_RESUME_KEY);
+        if (saved) return JSON.parse(saved);
+    } catch (e) { /* ignore */ }
+    return null;
+}
+
+function lmTryAutoResume() {
+    const target = lmGetResumeTarget();
+    if (!target) return;
+    const server = lmServers.find(s => s.id === target.server_id);
+    if (!server) return;
+
+    lmSelectServer(server.id, server.name, server.engine);
+    lmSelected.filename = target.filename;
+
+    fetch(`/log-manual/api/latest/${target.server_id}/${encodeURIComponent(target.filename)}`)
+        .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+        .then(data => {
+            lmRenderResults(data);
+            lmShowPage('results');
+        })
+        .catch(() => { /* report no longer available (expired/cleaned up) — quietly stay on Page 1 */ });
 }
 
 // ── page switching ─────────────────────────────────────────────────────────
@@ -208,6 +256,7 @@ function lmViewLatest(serverId, filename) {
         .then(data => {
             lmRenderResults(data);
             lmShowPage('results');
+            lmSaveLastView(serverId, filename);
         })
         .catch(e => alert(`Could not load results: ${e.message}`));
 }

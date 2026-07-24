@@ -89,6 +89,12 @@ class BaseConfig:
     # days are deleted automatically before each new analysis run.
     # Override in .env: SLOW_LOG_RETENTION_DAYS=14
     SLOW_LOG_RETENTION_DAYS = int(os.environ.get("SLOW_LOG_RETENTION_DAYS", 7))
+
+    # Log Insight Manually diagnostic reports (logs/.meta/*) older than this
+    # many days are deleted nightly. Longer than SLOW_LOG_RETENTION_DAYS by
+    # default since these are computed reports a DBA may want to revisit,
+    # not raw working files. Override in .env: LOG_MANUAL_RETENTION_DAYS=60
+    LOG_MANUAL_RETENTION_DAYS = int(os.environ.get("LOG_MANUAL_RETENTION_DAYS", 30))
     LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 
     # --- Session ------------------------------------------------------------
