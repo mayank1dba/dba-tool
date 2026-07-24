@@ -856,3 +856,25 @@ code {
 .sd-io-val.red{color:var(--dba-red)}
 .sd-io-val.purple{color:#6d28d9}
 .sd-io-sub{font-size:10px;color:var(--dba-text-4)}
+
+/* ── Cross-page background-job completion toast (base.html, all pages) ── */
+#dba-job-toast-container{
+    position:fixed;bottom:20px;right:20px;z-index:2000;
+    display:flex;flex-direction:column;gap:8px;max-width:340px;
+}
+.dba-job-toast{
+    display:flex;gap:10px;align-items:flex-start;
+    background:var(--dba-bg-card);border:1px solid var(--dba-border);
+    border-radius:8px;padding:12px 14px;box-shadow:0 6px 20px rgba(0,0,0,.15);
+    animation:dba-toast-in .18s ease-out;
+}
+@keyframes dba-toast-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.dba-job-toast-icon{font-size:18px;flex-shrink:0;margin-top:1px}
+.dba-job-toast-body{flex:1;min-width:0}
+.dba-job-toast-title{font-size:13px;font-weight:500;color:var(--dba-text-1)}
+.dba-job-toast-msg{font-size:11px;color:var(--dba-text-3);margin-top:2px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dba-job-toast-link{font-size:11px;color:var(--dba-blue);display:inline-block;margin-top:4px}
+.dba-job-toast-close{background:none;border:none;color:var(--dba-text-4);
+    cursor:pointer;font-size:13px;padding:0;flex-shrink:0}
+.dba-job-toast-close:hover{color:var(--dba-text-1)}

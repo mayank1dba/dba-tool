@@ -30,7 +30,17 @@ let lmAllPageRows = [];        // current page's rows, for the detail panel look
 let lmAllTotal    = 0;
 
 // ── init ──────────────────────────────────────────────────────────────────
-document.addEventListener('DOMContentLoaded', lmLoadServers);
+document.addEventListener('DOMContentLoaded', () => {
+    lmLoadServers();
+    lmOpenJobFromUrl();
+});
+
+// If arriving via a completion-notification "View results" link (?job=<id>),
+// open that specific report directly instead of showing the picker.
+function lmOpenJobFromUrl() {
+    const jobId = new URLSearchParams(window.location.search).get('job');
+    if (jobId) lmOpenHistoryReport(jobId);
+}
 
 function lmLoadServers() {
     fetch('/log-manual/api/servers')

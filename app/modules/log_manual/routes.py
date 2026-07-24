@@ -16,6 +16,8 @@ Routes:
   GET  /log-manual/api/history/<server_id>       - past reports for a server (last 7 days)
   GET  /log-manual/api/individual/<job_id>       - paginated individual (raw) slow queries
   GET  /log-manual/api/export/<job_id>           - download CSV (?type=patterns|individual|suggestions)
+  GET  /log-manual/api/jobs/recent               - this user's unacknowledged done/error jobs
+  POST /log-manual/api/jobs/<job_id>/ack         - dismiss a completion notification
 """
 
 import gzip
@@ -29,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, render_template, request, Response
-from flask_login import login_required
+from flask_login import current_user, login_required
 
 from app.models.server import Server
 
@@ -190,6 +192,7 @@ def start_diagnose():
         "id": job_id, "server": server.name, "engine": engine,
         "filename": filename, "status": "running", "progress": 0,
         "message": "Starting…", "started": datetime.utcnow().isoformat(),
+        "started_by": current_user.username, "acknowledged": False,
     })
 
     app = current_app._get_current_object()
@@ -215,6 +218,52 @@ def job_status(job_id: str):
     if not job:
         return jsonify({"error": "Job not found"}), 404
     return jsonify(job)
+
+
+# ── recent completed jobs, for the cross-page completion toast ───────────
+# Polled from base.html (every page, not just this module) so a long parse
+# started here still notifies you wherever you've navigated to. Scoped to
+# the current user and capped at 48h old as a sanity bound — an
+# unacknowledged toast otherwise persists indefinitely until dismissed.
+@log_manual_bp.route("/api/jobs/recent")
+@login_required
+def get_recent_jobs():
+    jobs_dir = _jobs_dir()
+    cutoff = datetime.utcnow() - timedelta(hours=48)
+    recent = []
+    for f in jobs_dir.glob("*.json"):
+        try:
+            job = json.loads(f.read_text())
+        except Exception:
+            continue
+        if job.get("started_by") != current_user.username:
+            continue
+        if job.get("status") not in ("done", "error"):
+            continue
+        if job.get("acknowledged"):
+            continue
+        started = job.get("started")
+        try:
+            started_dt = datetime.fromisoformat(started) if started else None
+        except ValueError:
+            started_dt = None
+        if started_dt is not None and started_dt < cutoff:
+            continue
+        recent.append(job)
+    recent.sort(key=lambda j: j.get("started") or "", reverse=True)
+    return jsonify(recent)
+
+
+@log_manual_bp.route("/api/jobs/<job_id>/ack", methods=["POST"])
+@login_required
+def ack_job(job_id: str):
+    job = _load_job(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    if job.get("started_by") != current_user.username:
+        return jsonify({"error": "Not your job"}), 403
+    _update_job(job_id, acknowledged=True)
+    return jsonify({"ok": True})
 
 
 # ── get results ───────────────────────────────────────────────────────────
