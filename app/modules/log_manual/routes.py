@@ -6,13 +6,15 @@ on the centralized server for log files matching that server,
 then parses and presents full slow query analysis.
 
 Routes:
-  GET  /log-manual/                          - main UI
-  GET  /log-manual/api/servers               - list all servers (from DB)
-  GET  /log-manual/api/scan/<server_id>      - scan log dir for files
-  POST /log-manual/api/diagnose             - start diagnosis job
-  GET  /log-manual/api/status/<job_id>       - poll job progress
-  GET  /log-manual/api/results/<job_id>      - get parsed results
-  GET  /log-manual/api/export/<job_id>       - download CSV
+  GET  /log-manual/                              - main UI
+  GET  /log-manual/api/servers                   - list all servers (from DB)
+  GET  /log-manual/api/scan/<server_id>          - scan log dir for files
+  POST /log-manual/api/diagnose                  - start diagnosis job
+  GET  /log-manual/api/status/<job_id>           - poll job progress
+  GET  /log-manual/api/results/<job_id>          - get parsed results (patterns + summary)
+  GET  /log-manual/api/latest/<server_id>/<file> - most recent results for a server+file
+  GET  /log-manual/api/individual/<job_id>       - paginated individual (raw) slow queries
+  GET  /log-manual/api/export/<job_id>           - download CSV (?type=patterns|individual|suggestions)
 """
 
 import gzip
@@ -21,6 +23,7 @@ import logging
 import os
 import threading
 import uuid
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -259,6 +262,70 @@ def get_latest_results(server_id: int, filename: str):
         return jsonify({"error": str(exc)}), 500
 
 
+# ── paginated individual (raw) slow queries ──────────────────────────────
+_SORT_FIELDS = {
+    "duration_desc":  ("duration_ms", True),
+    "duration_asc":   ("duration_ms", False),
+    "timestamp_desc": ("timestamp", True),
+    "timestamp_asc":  ("timestamp", False),
+    "docs_desc":      ("docs_examined", True),
+}
+
+
+@log_manual_bp.route("/api/individual/<job_id>")
+@login_required
+def get_individual(job_id: str):
+    job = _load_job(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    ind_file = Path(job.get("individual_file", ""))
+    if not ind_file.exists():
+        return jsonify({"error": "Individual query data not available"}), 404
+
+    with gzip.open(ind_file, "rt") as f:
+        rows = json.load(f)
+
+    op_filter  = (request.args.get("op") or "").strip()
+    ns_filter  = (request.args.get("ns") or "").strip()
+    idx_filter = (request.args.get("idx") or "").strip()  # '', collscan, indexed, noplan
+    dur_min    = request.args.get("dur_min", type=int) or 0
+    search     = (request.args.get("search") or "").strip().lower()
+    sort       = request.args.get("sort", "duration_desc")
+    page       = max(1, request.args.get("page", type=int) or 1)
+    page_size  = request.args.get("page_size", type=int) or 25
+    if page_size not in (25, 50, 100):
+        page_size = 25
+
+    if op_filter:
+        rows = [r for r in rows if (r.get("op") or "").lower() == op_filter.lower()]
+    if ns_filter:
+        rows = [r for r in rows if r.get("namespace") == ns_filter]
+    if idx_filter == "collscan":
+        rows = [r for r in rows if "COLLSCAN" in str(r.get("plan_summary") or "")]
+    elif idx_filter == "indexed":
+        rows = [r for r in rows if r.get("plan_summary") and "COLLSCAN" not in str(r.get("plan_summary"))]
+    elif idx_filter == "noplan":
+        rows = [r for r in rows if not r.get("plan_summary")]
+    if dur_min:
+        rows = [r for r in rows if (r.get("duration_ms") or 0) >= dur_min]
+    if search:
+        rows = [r for r in rows if search in (r.get("pattern") or "").lower()]
+
+    key, rev = _SORT_FIELDS.get(sort, _SORT_FIELDS["duration_desc"])
+    rows.sort(key=lambda r: r.get(key) or (0 if key != "timestamp" else ""), reverse=rev)
+
+    total = len(rows)
+    start = (page - 1) * page_size
+    page_rows = rows[start:start + page_size]
+
+    return jsonify({
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "rows": page_rows,
+    })
+
+
 # ── export CSV ────────────────────────────────────────────────────────────
 @log_manual_bp.route("/api/export/<job_id>")
 @login_required
@@ -267,32 +334,63 @@ def export_csv(job_id: str):
     job = _load_job(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
-    result_file = Path(job.get("result_file", ""))
-    if not result_file.exists():
-        return jsonify({"error": "No results"}), 404
 
-    data    = json.loads(result_file.read_text())
-    queries = data.get("top_queries", [])
-    buf     = io.StringIO()
-    w       = csv.writer(buf)
-    w.writerow(["rank", "pattern", "namespace", "operation", "count",
-                "avg_ms", "p99_ms", "total_time_s", "docs_examined",
-                "docs_returned", "index_used"])
-    for i, q in enumerate(queries, 1):
-        w.writerow([
-            i, q.get("pattern",""), q.get("namespace",""),
-            q.get("op",""), q.get("count",0),
-            q.get("avg_ms",0), q.get("p99_ms",0),
-            round(q.get("total_ms",0)/1000, 1),
-            q.get("docs_examined",0), q.get("docs_returned",0),
-            q.get("index_used",""),
-        ])
+    export_type = request.args.get("type", "patterns")
+    server = job.get("server", "server")
+    date   = job.get("filename", "").split(".")[0]
+    buf    = io.StringIO()
+    w      = csv.writer(buf)
 
-    server = job.get("server","server")
-    date   = job.get("filename","").split(".")[0]
-    resp   = Response(buf.getvalue(), mimetype="text/csv")
+    if export_type == "individual":
+        ind_file = Path(job.get("individual_file", ""))
+        if not ind_file.exists():
+            return jsonify({"error": "No individual query data"}), 404
+        with gzip.open(ind_file, "rt") as f:
+            rows = json.load(f)
+        w.writerow(["#", "timestamp", "namespace", "operation", "duration_ms",
+                    "docs_examined", "docs_returned", "plan_summary", "query"])
+        for i, q in enumerate(rows, 1):
+            w.writerow([
+                i, q.get("timestamp",""), q.get("namespace",""), q.get("op",""),
+                q.get("duration_ms",0), q.get("docs_examined",0), q.get("docs_returned",0),
+                q.get("plan_summary",""), q.get("pattern",""),
+            ])
+        suffix = "individual_queries"
+
+    elif export_type == "suggestions":
+        result_file = Path(job.get("result_file", ""))
+        if not result_file.exists():
+            return jsonify({"error": "No results"}), 404
+        data = json.loads(result_file.read_text())
+        w.writerow(["impact", "namespace", "count", "note", "command"])
+        for s in data.get("index_suggestions", []):
+            w.writerow([s.get("impact",""), s.get("namespace",""), s.get("count",0),
+                        s.get("note",""), s.get("cmd","")])
+        suffix = "index_suggestions"
+
+    else:
+        result_file = Path(job.get("result_file", ""))
+        if not result_file.exists():
+            return jsonify({"error": "No results"}), 404
+        data    = json.loads(result_file.read_text())
+        queries = data.get("top_queries", [])
+        w.writerow(["rank", "pattern", "namespace", "operation", "count",
+                    "avg_ms", "p99_ms", "total_time_s", "docs_examined",
+                    "docs_returned", "index_used"])
+        for i, q in enumerate(queries, 1):
+            w.writerow([
+                i, q.get("pattern",""), q.get("namespace",""),
+                q.get("op",""), q.get("count",0),
+                q.get("avg_ms",0), q.get("p99_ms",0),
+                round(q.get("total_ms",0)/1000, 1),
+                q.get("docs_examined",0), q.get("docs_returned",0),
+                q.get("index_used",""),
+            ])
+        suffix = "diagnosis"
+
+    resp = Response(buf.getvalue(), mimetype="text/csv")
     resp.headers["Content-Disposition"] = \
-        f'attachment; filename="{server}_{date}_diagnosis.csv"'
+        f'attachment; filename="{server}_{date}_{suffix}.csv"'
     return resp
 
 
@@ -329,6 +427,7 @@ def _parse_with_progress(filepath: str, engine: str, upd_fn) -> tuple:
                 try:
                     e = _parse_entry(_json.loads(line))
                     if e:
+                        e["_raw_line"] = line
                         queries.append(e)
                 except Exception:
                     pass
@@ -398,22 +497,30 @@ def _run_diagnosis(job_id: str, server: str, engine: str,
         patterns = aggregate_patterns(queries)
 
         upd(80, f"{len(patterns):,} unique patterns found. Building analysis…")
-        result = _build_result(server, engine, filepath, queries, patterns, threshold_ms, total_lines)
+        result, all_individual = _build_result(
+            server, engine, filepath, queries, patterns, threshold_ms, total_lines)
+        result["job_id"] = job_id
 
-        upd(92, "Saving results…")
+        upd(90, "Saving results…")
         meta_dir = _log_root() / ".meta"
         meta_dir.mkdir(exist_ok=True)
-        date        = Path(filepath).stem.split(".")[0]
-        result_file = meta_dir / f"{server}_{date}_{job_id}_results.json"
+        date            = Path(filepath).stem.split(".")[0]
+        result_file     = meta_dir / f"{server}_{date}_{job_id}_results.json"
+        individual_file = meta_dir / f"{server}_{date}_{job_id}_individual.json.gz"
         result_file.write_text(json.dumps(result, indent=2, default=str))
 
+        upd(96, f"Saving {len(all_individual):,} individual query records…")
+        with gzip.open(individual_file, "wt") as f:
+            json.dump(all_individual, f, default=str)
+
         _update_job(job_id,
-            status=     "done",
-            progress=   100,
-            message=    f"Done — {len(queries):,} slow ops, {len(patterns):,} patterns",
-            slow_ops=   len(queries),
-            patterns=   len(patterns),
-            result_file=str(result_file),
+            status=          "done",
+            progress=        100,
+            message=         f"Done — {len(queries):,} slow ops, {len(patterns):,} patterns",
+            slow_ops=        len(queries),
+            patterns=        len(patterns),
+            result_file=     str(result_file),
+            individual_file= str(individual_file),
         )
 
     except Exception as exc:
@@ -507,10 +614,37 @@ def _normalise_pattern(p: dict) -> dict:
     }
 
 
+def _fingerprint_fn(engine):
+    """Return the per-engine function that maps a raw query string to the
+    same masked fingerprint aggregate_patterns() grouped it by, so
+    individual raw records can be correlated back to their pattern."""
+    if engine == "mongodb":
+        from app.modules.slow_log.mongo_parser import normalize_query
+        return normalize_query
+    if engine in ("mysql", "mariadb"):
+        from app.modules.slow_log.mysql_parser import normalize_query
+        return normalize_query
+    if engine == "postgresql":
+        from app.modules.log_analyzer.pg_parser import _fingerprint
+        return _fingerprint
+    return lambda s: s
+
+
 def _build_result(server, engine, filepath, queries, patterns, threshold_ms, total_lines=0):
-    # Normalise all queries and patterns to common schema
-    queries  = [_normalise_query(q)  for q in queries]
+    # Normalise patterns to common schema
     patterns = [_normalise_pattern(p) for p in patterns]
+
+    # Normalise individual queries, attaching a fingerprint (to correlate
+    # each raw record back to its pattern) and a raw-log-line field (the
+    # actual JSON line for Mongo, or the raw query text for SQL engines).
+    fp_fn = _fingerprint_fn(engine)
+    norm_queries = []
+    for q in queries:
+        nq = _normalise_query(q)
+        nq["fingerprint"] = fp_fn(q.get("query") or "")
+        nq["raw_line"]    = q.get("_raw_line") or q.get("query") or ""
+        norm_queries.append(nq)
+    queries = norm_queries
 
     durations = [q["duration_ms"] for q in queries if q.get("duration_ms")]
     durations_sorted = sorted(durations)
@@ -523,6 +657,7 @@ def _build_result(server, engine, filepath, queries, patterns, threshold_ms, tot
                     if "COLLSCAN" in str(q.get("plan_summary",""))
                     or "COLLSCAN" in str(q.get("index_used","")))
     no_limit  = sum(1 for q in queries if q.get("no_limit"))
+    namespaces = sorted({q.get("namespace") for q in queries if q.get("namespace")})
 
     # Timeline by hour
     timeline = {}
@@ -537,12 +672,58 @@ def _build_result(server, engine, filepath, queries, patterns, threshold_ms, tot
             timeline[hour] = {"gte5s": 0, "1to5s": 0, "lt1s": 0}
         timeline[hour][bucket] += 1
 
+    # Group individual queries by fingerprint so each pattern can carry its
+    # own worst-case examples and a duration-bucket histogram.
+    by_fingerprint = defaultdict(list)
+    for q in queries:
+        by_fingerprint[q.get("fingerprint", "")].append(q)
+
+    def _pctile(sorted_asc, pct):
+        if not sorted_asc:
+            return 0
+        idx = min(len(sorted_asc) - 1, int(len(sorted_asc) * pct))
+        return sorted_asc[idx]
+
+    for p in patterns:
+        grp = by_fingerprint.get(p.get("pattern", ""), [])
+        grp_sorted = sorted(grp, key=lambda q: q.get("duration_ms", 0), reverse=True)
+        p["worst_cases"] = [
+            {
+                "timestamp":     g.get("timestamp"),
+                "duration_ms":   g.get("duration_ms"),
+                "docs_examined": g.get("docs_examined"),
+                "docs_returned": g.get("docs_returned"),
+            }
+            for g in grp_sorted[:5]
+        ]
+        buckets = {"lt1s": 0, "s1to5": 0, "s5to30": 0, "gt30s": 0}
+        for g in grp:
+            d = g.get("duration_ms", 0)
+            if d < 1000:
+                buckets["lt1s"] += 1
+            elif d < 5000:
+                buckets["s1to5"] += 1
+            elif d < 30000:
+                buckets["s5to30"] += 1
+            else:
+                buckets["gt30s"] += 1
+        p["duration_buckets"] = buckets
+
+        durs_asc = sorted(g.get("duration_ms", 0) for g in grp)
+        p["percentiles"] = {
+            "p50": _pctile(durs_asc, 0.50),
+            "p75": _pctile(durs_asc, 0.75),
+            "p90": _pctile(durs_asc, 0.90),
+            "p95": _pctile(durs_asc, 0.95),
+            "p99": _pctile(durs_asc, 0.99),
+        }
+
     top             = sorted(patterns, key=lambda x: x.get("total_ms", 0), reverse=True)[:100]
     top_individual  = sorted(queries, key=lambda q: q.get("duration_ms", 0), reverse=True)[:100]
     insights        = _generate_insights(engine, queries, patterns, collscans, no_limit, p99)
     suggestions     = _suggest_indexes(engine, top)
 
-    return {
+    result = {
         "server":    server,
         "engine":    engine,
         "filename":  Path(filepath).name,
@@ -558,12 +739,14 @@ def _build_result(server, engine, filepath, queries, patterns, threshold_ms, tot
             "unique_patterns":  len(patterns),
             "log_lines_scanned": total_lines,
         },
+        "namespaces":        namespaces,
         "timeline":          timeline,
         "top_queries":       top,
         "top_individual_queries": top_individual,
         "insights":          insights,
         "index_suggestions": suggestions,
     }
+    return result, queries
 
 
 def _generate_insights(engine, queries, patterns, collscans, no_limit, p99):

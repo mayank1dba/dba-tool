@@ -2,6 +2,9 @@
 {% block title %}Log Insight Manually — DBA Ops Tool{% endblock %}
 
 {% block content %}
+
+<!-- ══════════════════ PAGE 1: server / file / options ══════════════════ -->
+<div id="lm-page-main">
 <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
   <div>
     <div class="dba-page-title"><i class="ti ti-flask" aria-hidden="true"></i> Log Insight Manually</div>
@@ -9,7 +12,6 @@
   </div>
 </div>
 
-<!-- Step 1 + 2 row -->
 <div class="row g-3 mb-3">
 
   <!-- Step 1: Select server -->
@@ -18,7 +20,6 @@
       <div class="dba-section-label mb-2">
         <span class="badge bg-primary me-1">1</span> Select server
       </div>
-      <!-- Engine filter tabs -->
       <div class="d-flex gap-1 flex-wrap mb-2" id="lm-eng-filter">
         <button class="btn btn-sm btn-outline-secondary active" onclick="lmFilterEng('',this)">All</button>
         <button class="btn btn-sm btn-outline-success"   onclick="lmFilterEng('mongodb',this)">MongoDB</button>
@@ -62,20 +63,18 @@
           Slow query threshold (ms)
         </label>
         <div class="d-flex gap-2 align-items-center">
-          <input type="range" id="lm-threshold-range" min="1" max="10000" value="100"
-                 oninput="document.getElementById('lm-threshold-val').textContent=this.value"
+          <input type="range" id="lm-threshold-range" min="1" max="30000" value="100"
+                 oninput="lmSyncThresholdLabel(this.value)"
                  style="flex:1;accent-color:var(--dba-blue)">
-          <span id="lm-threshold-val"
-                style="font-size:13px;font-weight:500;min-width:45px;color:var(--dba-text-1)">100</span>
-          <span style="font-size:11px;color:var(--dba-text-4)">ms</span>
+          <span id="lm-threshold-label"
+                style="font-size:13px;font-weight:500;min-width:45px;color:var(--dba-text-1)">100ms</span>
         </div>
-        <div class="d-flex gap-2 mt-2">
-          {% for ms in [50, 100, 500, 1000, 5000] %}
+        <div class="d-flex gap-1 mt-2 flex-wrap">
+          {% for ms, label in [(50,'50ms'),(100,'100ms'),(500,'500ms'),(1000,'1s'),(5000,'5s'),(10000,'10s'),(30000,'30s')] %}
           <button class="btn btn-sm btn-outline-secondary"
                   style="font-size:10px;padding:2px 7px"
-                  onclick="document.getElementById('lm-threshold-range').value={{ms}};
-                           document.getElementById('lm-threshold-val').textContent='{{ms}}'">
-            {{ms}}ms
+                  onclick="lmSetThreshold({{ ms }})">
+            {{ label }}
           </button>
           {% endfor %}
         </div>
@@ -102,9 +101,16 @@
     </div>
   </div>
 </div>
+</div>
+<!-- ══════════════════ /PAGE 1 ══════════════════ -->
 
-<!-- Results section (hidden until diagnosis done) -->
-<div id="lm-results" style="display:none">
+
+<!-- ══════════════════ PAGE 2: results (chips + 6 tabs) ══════════════════ -->
+<div id="lm-page-results" style="display:none">
+
+  <button class="btn btn-sm btn-outline-secondary mb-3" onclick="lmShowPage('main')">
+    <i class="ti ti-arrow-left" aria-hidden="true"></i> Back to server/file selection
+  </button>
 
   <!-- plain-English headline -->
   <div id="lm-headline" class="dba-metric-card mb-3" style="font-size:13px;line-height:1.6;color:var(--dba-text-1)"></div>
@@ -112,42 +118,43 @@
   <!-- summary strip -->
   <div class="dba-section-label mb-2">
     <i class="ti ti-chart-bar" aria-hidden="true"></i> Diagnosis summary
-    <a id="lm-export-btn" href="#"
-       class="btn btn-sm btn-outline-secondary ms-auto" style="font-size:11px">
-      <i class="ti ti-download" aria-hidden="true"></i> Export CSV
-    </a>
   </div>
   <div id="lm-result-meta" style="font-size:11px;color:var(--dba-text-4);margin-bottom:8px"></div>
   <div class="d-flex gap-2 flex-wrap mb-3" id="lm-chips"></div>
 
-  <!-- engine tabs for results -->
-  <div class="d-flex border-bottom mb-3" style="gap:0" id="lm-result-tabs">
-    <button class="lm-tab active" onclick="lmTab('findings',this)">
+  <!-- result tabs -->
+  <div class="d-flex border-bottom mb-3 flex-wrap" style="gap:0" id="lm-result-tabs">
+    <button class="lm-tab active" data-tab="findings" onclick="lmTab('findings',this)">
       <i class="ti ti-bulb" aria-hidden="true"></i> Key findings
     </button>
-    <button class="lm-tab" onclick="lmTab('queries',this)">
+    <button class="lm-tab" data-tab="queries" onclick="lmTab('queries',this)">
       <i class="ti ti-list-numbers" aria-hidden="true"></i> Slow queries
     </button>
-    <button class="lm-tab" onclick="lmTab('top-individual',this)">
+    <button class="lm-tab" data-tab="top-individual" onclick="lmTab('top-individual',this)">
       <i class="ti ti-flame" aria-hidden="true"></i> Top 100 Slow Queries
     </button>
-    <button class="lm-tab" onclick="lmTab('timeline',this)">
+    <button class="lm-tab" data-tab="timeline" onclick="lmTab('timeline',this)">
       <i class="ti ti-chart-bar" aria-hidden="true"></i> Timeline
     </button>
-    <button class="lm-tab" onclick="lmTab('indexes',this)">
+    <button class="lm-tab" data-tab="indexes" onclick="lmTab('indexes',this)">
       <i class="ti ti-bolt" aria-hidden="true"></i> Index suggestions
     </button>
-    <button class="lm-tab" onclick="lmTab('patterns',this)">
+    <button class="lm-tab" data-tab="patterns" onclick="lmTab('patterns',this)">
       <i class="ti ti-fingerprint" aria-hidden="true"></i> Patterns
     </button>
   </div>
 
-  <!-- findings tab -->
+  <!-- 1. findings tab -->
   <div id="tab-findings" class="lm-panel">
+    <div class="d-flex justify-content-end mb-2">
+      <a href="#" id="lm-export-findings" class="btn btn-sm btn-outline-secondary" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+      </a>
+    </div>
     <div id="lm-insights"></div>
   </div>
 
-  <!-- queries tab -->
+  <!-- 2. slow queries tab (patterns table — filters, sort, pagination, inline detail) -->
   <div id="tab-queries" class="lm-panel" style="display:none">
     <div class="d-flex gap-2 align-items-center mb-2 flex-wrap">
       <select class="form-select form-select-sm" style="width:auto;font-size:11px"
@@ -157,9 +164,23 @@
         <option>insert</option><option>getMore</option>
         <option>SELECT</option><option>UPDATE</option><option>DELETE</option>
       </select>
-      <input type="text" class="form-control form-control-sm" style="width:220px;font-size:11px"
+      <input type="text" id="lm-q-search" class="form-control form-control-sm" style="width:200px;font-size:11px"
              placeholder="Search pattern…" oninput="lmSearchQuery(this.value)">
+      <select class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmSortPatterns(this.value)">
+        <option value="total_desc">Sort: Total time</option>
+        <option value="avg_desc">Sort: Avg</option>
+        <option value="p99_desc">Sort: P99</option>
+        <option value="count_desc">Sort: Count</option>
+      </select>
+      <select class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmSetPatPageSize(this.value)">
+        <option value="25">25 / page</option>
+        <option value="50">50 / page</option>
+        <option value="100">100 / page</option>
+      </select>
       <span id="lm-q-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+      <a href="#" id="lm-export-queries" class="btn btn-sm btn-outline-secondary ms-auto" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+      </a>
     </div>
     <div style="border:1px solid var(--dba-border);border-radius:10px;overflow:hidden">
       <table class="table table-sm table-hover mb-0" style="font-size:11px" id="lm-query-table">
@@ -185,14 +206,33 @@
         <tbody id="lm-query-tbody"></tbody>
       </table>
     </div>
+    <div class="d-flex justify-content-between align-items-center mt-2">
+      <span id="lm-q-page-info" style="font-size:11px;color:var(--dba-text-4)"></span>
+      <div class="d-flex gap-1">
+        <button class="btn btn-sm btn-outline-secondary" onclick="lmPatPrevPage()">‹ Prev</button>
+        <button class="btn btn-sm btn-outline-secondary" onclick="lmPatNextPage()">Next ›</button>
+      </div>
+    </div>
     <div style="font-size:10px;color:var(--dba-text-4);margin-top:6px">
       <span class="badge bg-success" style="font-size:9px">&nbsp;</span> Used an index (fast path)
       &nbsp;&nbsp;<span class="badge bg-danger" style="font-size:9px">&nbsp;</span> Full scan / COLLSCAN (slow — needs an index)
       &nbsp;&nbsp;<span class="badge bg-secondary" style="font-size:9px">&nbsp;</span> Unknown
     </div>
+
+    <!-- inline pattern detail panel (also reused by the Top-100 tab below) -->
+    <div id="lm-detail" style="display:none;margin-top:1rem" class="dba-metric-card">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <div class="dba-section-label"><i class="ti ti-zoom-in" aria-hidden="true"></i> Query detail</div>
+        <button class="btn btn-sm btn-outline-secondary"
+                onclick="document.getElementById('lm-detail').style.display='none'">
+          <i class="ti ti-x" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="lm-detail-body"></div>
+    </div>
   </div>
 
-  <!-- top 100 individual slow queries tab -->
+  <!-- 3. top 100 individual slow queries tab -->
   <div id="tab-top-individual" class="lm-panel" style="display:none">
     <div style="font-size:11px;color:var(--dba-text-3);background:var(--dba-bg-hover);
                 border-radius:8px;padding:10px 12px;margin-bottom:10px;line-height:1.6">
@@ -212,6 +252,9 @@
       <input type="text" class="form-control form-control-sm" style="width:220px;font-size:11px"
              placeholder="Search query…" oninput="lmSearchIndQuery(this.value)">
       <span id="lm-ind-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+      <a href="#" id="lm-export-top-individual" class="btn btn-sm btn-outline-secondary ms-auto" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+      </a>
     </div>
     <div style="border:1px solid var(--dba-border);border-radius:10px;overflow:hidden">
       <table class="table table-sm table-hover mb-0" style="font-size:11px" id="lm-ind-table">
@@ -235,8 +278,13 @@
     </div>
   </div>
 
-  <!-- timeline tab -->
+  <!-- 4. timeline tab -->
   <div id="tab-timeline" class="lm-panel" style="display:none">
+    <div class="d-flex justify-content-end mb-2">
+      <a href="#" id="lm-export-timeline" class="btn btn-sm btn-outline-secondary" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+      </a>
+    </div>
     <div class="dba-metric-card">
       <div style="font-size:11px;color:var(--dba-text-4);margin-bottom:8px">
         This shows how many slow queries happened each hour. Taller bars = more slow queries at that time;
@@ -253,8 +301,13 @@
     </div>
   </div>
 
-  <!-- index suggestions tab -->
+  <!-- 5. index suggestions tab -->
   <div id="tab-indexes" class="lm-panel" style="display:none">
+    <div class="d-flex justify-content-end mb-2">
+      <a href="#" id="lm-export-indexes" class="btn btn-sm btn-outline-secondary" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+      </a>
+    </div>
     <div style="font-size:11px;color:var(--dba-text-3);background:var(--dba-bg-hover);
                 border-radius:8px;padding:10px 12px;margin-bottom:10px;line-height:1.6">
       <i class="ti ti-bulb" aria-hidden="true"></i>
@@ -266,28 +319,120 @@
     <div id="lm-suggestions"></div>
   </div>
 
-  <!-- patterns tab -->
+  <!-- 6. patterns tab (compact list) -->
   <div id="tab-patterns" class="lm-panel" style="display:none">
+    <div class="d-flex justify-content-end mb-2">
+      <a href="#" id="lm-export-patterns" class="btn btn-sm btn-outline-secondary" style="font-size:11px">
+        <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+      </a>
+    </div>
     <div style="font-size:10px;color:var(--dba-text-4);margin-bottom:8px">
-      Each row is a distinct kind of query, sorted by how much total time it cost.
+      Each row is a distinct kind of query, sorted by how much total time it cost. Click a row for full detail.
       🔴 no index (slow) &nbsp;·&nbsp; 🟠 indexed but still slow &nbsp;·&nbsp; 🟢 fast
     </div>
     <div id="lm-patterns"></div>
   </div>
 
-  <!-- query detail drawer -->
-  <div id="lm-detail" style="display:none;margin-top:1rem" class="dba-metric-card">
+</div>
+<!-- ══════════════════ /PAGE 2 ══════════════════ -->
+
+
+<!-- ══════════════════ PAGE 3: all individual slow queries ══════════════════ -->
+<div id="lm-page-all" style="display:none">
+
+  <button class="btn btn-sm btn-outline-secondary mb-3" onclick="lmShowPage('results')">
+    <i class="ti ti-arrow-left" aria-hidden="true"></i> Back to results
+  </button>
+
+  <div class="dba-page-title" id="lm-all-title">All slow queries</div>
+  <div class="d-flex gap-2 flex-wrap my-3" id="lm-all-summary"></div>
+
+  <div class="d-flex gap-2 align-items-center mb-2 flex-wrap">
+    <select id="lm-all-op" class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmAllFilterChanged()">
+      <option value="">All operations</option>
+      <option>find</option><option>aggregate</option><option>update</option>
+      <option>insert</option><option>getMore</option>
+      <option>SELECT</option><option>UPDATE</option><option>DELETE</option>
+    </select>
+    <select id="lm-all-ns" class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmAllFilterChanged()">
+      <option value="">All namespaces</option>
+    </select>
+    <select id="lm-all-idx" class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmAllFilterChanged()">
+      <option value="">All (indexed + not)</option>
+      <option value="collscan">COLLSCAN only</option>
+      <option value="indexed">Indexed</option>
+      <option value="noplan">No plan</option>
+    </select>
+    <select id="lm-all-dur" class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmAllFilterChanged()">
+      <option value="0">Any duration</option>
+      <option value="1000">Over 1s</option>
+      <option value="5000">Over 5s</option>
+      <option value="10000">Over 10s</option>
+      <option value="30000">Over 30s</option>
+    </select>
+    <select id="lm-all-sort" class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmAllFilterChanged()">
+      <option value="duration_desc">Duration ↓</option>
+      <option value="duration_asc">Duration ↑</option>
+      <option value="timestamp_desc">Timestamp ↓</option>
+      <option value="timestamp_asc">Timestamp ↑</option>
+      <option value="docs_desc">Docs scanned ↓</option>
+    </select>
+    <input type="text" id="lm-all-search" class="form-control form-control-sm" style="width:200px;font-size:11px"
+           placeholder="Search query…" oninput="lmAllFilterChanged()">
+    <select class="form-select form-select-sm" style="width:auto;font-size:11px" onchange="lmAllSetPageSize(this.value)">
+      <option value="25">25 / page</option>
+      <option value="50">50 / page</option>
+      <option value="100">100 / page</option>
+    </select>
+    <span id="lm-all-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+    <a href="#" id="lm-export-all" class="btn btn-sm btn-outline-secondary ms-auto" style="font-size:11px">
+      <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+    </a>
+  </div>
+
+  <div style="border:1px solid var(--dba-border);border-radius:10px;overflow:hidden">
+    <table class="table table-sm table-hover mb-0" style="font-size:11px">
+      <thead style="background:var(--dba-bg-hover)">
+        <tr>
+          <th style="width:36px">#</th>
+          <th>Timestamp</th>
+          <th>Namespace</th>
+          <th>Op</th>
+          <th>Duration</th>
+          <th>Docs scanned</th>
+          <th>Docs returned</th>
+          <th>Plan</th>
+          <th>Query pattern</th>
+        </tr>
+      </thead>
+      <tbody id="lm-all-tbody"></tbody>
+    </table>
+  </div>
+  <div class="d-flex justify-content-between align-items-center mt-2">
+    <span id="lm-all-page-info" style="font-size:11px;color:var(--dba-text-4)"></span>
+    <div class="d-flex gap-1">
+      <button class="btn btn-sm btn-outline-secondary" onclick="lmAllPrevPage()">‹ Prev</button>
+      <button class="btn btn-sm btn-outline-secondary" onclick="lmAllNextPage()">Next ›</button>
+    </div>
+  </div>
+  <div style="font-size:10px;color:var(--dba-text-4);margin-top:6px">
+    Showing a paginated sample — every row is included in the exported CSV.
+  </div>
+
+  <!-- inline detail panel for a clicked individual entry -->
+  <div id="lm-all-detail" style="display:none;margin-top:1rem" class="dba-metric-card">
     <div class="d-flex justify-content-between align-items-center mb-2">
       <div class="dba-section-label"><i class="ti ti-zoom-in" aria-hidden="true"></i> Query detail</div>
       <button class="btn btn-sm btn-outline-secondary"
-              onclick="document.getElementById('lm-detail').style.display='none'">
+              onclick="document.getElementById('lm-all-detail').style.display='none'">
         <i class="ti ti-x" aria-hidden="true"></i>
       </button>
     </div>
-    <div id="lm-detail-body"></div>
+    <div id="lm-all-detail-body"></div>
   </div>
 
 </div>
+<!-- ══════════════════ /PAGE 3 ══════════════════ -->
 
 <style>
 .lm-help{font-size:11px;color:var(--dba-text-4);cursor:help;margin-left:2px}

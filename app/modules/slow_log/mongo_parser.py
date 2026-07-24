@@ -87,6 +87,7 @@ def _parse_entry(doc: dict) -> dict | None:
     # Build a readable query summary from the command document
     query_summary = _build_query_summary(op_type, collection, command, attr)
     query_full    = _build_query_display(op_type, collection, command, attr)
+    filter_fields = _extract_filter_fields(op_type, command)
 
     return {
         "timestamp": timestamp_str,
@@ -95,6 +96,7 @@ def _parse_entry(doc: dict) -> dict | None:
         "operation": op_type,
         "query": query_summary,
         "query_full": query_full,
+        "filter_fields": filter_fields,
         "query_time": round(duration_ms / 1000, 3),
         "keys_examined": keys_examined,
         "docs_examined": docs_examined,
@@ -104,6 +106,34 @@ def _parse_entry(doc: dict) -> dict | None:
         "no_index": keys_examined == 0 and docs_examined > 0 and "COLLSCAN" in plan,
         "user": None,  # Not in standard log lines
     }
+
+
+def _extract_filter_fields(op_type: str, command: dict) -> list:
+    """
+    Extract the top-level field names used to filter/match documents, for
+    the "ready-to-run createIndex" suggestions — e.g. ["status", "campaign_id"]
+    for {status: 'pending', campaign_id: 42}.
+    """
+    try:
+        if op_type in ("find", "getMore"):
+            doc = command.get("filter", command.get("query", {}))
+        elif op_type in ("update", "findAndModify"):
+            updates = command.get("updates", [{}])
+            doc = updates[0].get("q", {}) if updates else {}
+        elif op_type in ("insert", "delete"):
+            docs = command.get("documents", command.get("deletes", [{}]))
+            doc = docs[0].get("q", {}) if docs else {}
+        elif op_type == "count":
+            doc = command.get("query", {})
+        elif op_type == "aggregate":
+            pipeline = command.get("pipeline", [])
+            match_stage = next((s.get("$match") for s in pipeline if "$match" in s), None)
+            doc = match_stage or {}
+        else:
+            return []
+        return list(doc.keys())[:6] if isinstance(doc, dict) else []
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _build_query_summary(op_type: str, collection: str, command: dict, attr: dict) -> str:
@@ -255,6 +285,7 @@ def aggregate_patterns(queries: list[dict]) -> list[dict]:
                 "users": [],
                 "first_seen": min(timestamps) if timestamps else None,
                 "last_seen": max(timestamps) if timestamps else None,
+                "filter_fields": qs[0].get("filter_fields", []),
             }
         )
 

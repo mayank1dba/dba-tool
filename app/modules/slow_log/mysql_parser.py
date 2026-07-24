@@ -38,6 +38,7 @@ _RE_STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'")
 _RE_NUMBER = re.compile(r"\b\d+\b")
 _RE_WHITESPACE = re.compile(r"\s+")
 _RE_IN_LIST = re.compile(r"IN\s*\(\s*(?:\?,\s*)+\?")
+_RE_WHERE_CLAUSE = re.compile(r"WHERE\s+(.+?)(?:ORDER|GROUP|LIMIT|$)", re.IGNORECASE)
 
 
 def parse_file(filepath: str) -> list[dict]:
@@ -134,6 +135,7 @@ def _parse_block(block: str) -> dict | None:
         return None
 
     result["query"] = " ".join(sql_lines)[:600]
+    result["where_fields"] = _extract_where_fields(result["query"])
 
     # Heuristic no-index detection: rows_examined >> rows_sent
     # Only applies if we have both values and rows_examined is meaningful
@@ -142,6 +144,19 @@ def _parse_block(block: str) -> dict | None:
             result["no_index"] = True
 
     return result
+
+
+def _extract_where_fields(sql: str) -> list:
+    """Extract column names compared in the WHERE clause, for ready-to-run
+    ADD INDEX suggestions — e.g. ["status", "campaign_id"]. Word-boundary
+    anchors on the keyword operators (LIKE/IN) so they can't match a
+    substring of a string literal's contents, e.g. "in" inside 'pending'."""
+    m = _RE_WHERE_CLAUSE.search(sql)
+    if not m:
+        return []
+    clause = _RE_STRING_LITERAL.sub("''", m.group(1))
+    return re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|<>|<=|>=|<|>|\bLIKE\b|\bIN\b)",
+                       clause, re.IGNORECASE)[:4]
 
 
 def normalize_query(sql: str) -> str:
@@ -192,6 +207,7 @@ def aggregate_patterns(queries: list[dict]) -> list[dict]:
                 "users": users[:3],
                 "first_seen": min(timestamps) if timestamps else None,
                 "last_seen": max(timestamps) if timestamps else None,
+                "where_fields": qs[0].get("where_fields", []),
             }
         )
 
