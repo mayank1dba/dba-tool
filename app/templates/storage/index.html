@@ -47,7 +47,8 @@
                        class="btn btn-sm btn-outline-secondary">Browse</a>
                     <button class="btn btn-sm btn-outline-primary"
                             id="storage-btn-{{ server.id }}"
-                            onclick="checkStorage({{ server.id }})">Check</button>
+                            data-server-name="{{ server.name }}"
+                            onclick="checkStorage({{ server.id }}, this.dataset.serverName)">Check</button>
                 </div>
             </div>
             <div style="padding:12px 15px">

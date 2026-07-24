@@ -11,7 +11,7 @@ const ST_BADGE = {
     unknown:  ["UNKNOWN",  "badge text-bg-secondary"],
 };
 
-function checkStorage(serverId) {
+function checkStorage(serverId, serverName) {
     const target = document.getElementById(`storage-result-${serverId}`);
     const btn = document.getElementById(`storage-btn-${serverId}`);
     if (!target) return;
@@ -21,7 +21,7 @@ function checkStorage(serverId) {
 
     fetch(`/storage/check/${serverId}`)
         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-        .then(res => renderStorage(target, serverId, res))
+        .then(res => renderStorage(target, serverId, res, serverName || `server-${serverId}`))
         .catch(err => {
             target.textContent = `Check failed: ${err.message}`;
             target.style.color = "var(--dba-red)";
@@ -31,7 +31,7 @@ function checkStorage(serverId) {
 
 function checkAllStorage() {
     document.querySelectorAll('[id^="storage-btn-"]').forEach(btn => {
-        checkStorage(parseInt(btn.id.replace("storage-btn-", "")));
+        checkStorage(parseInt(btn.id.replace("storage-btn-", "")), btn.dataset.serverName);
     });
 }
 
@@ -100,15 +100,57 @@ function issueRow(main, sub, badgeText, badgeCls, fixCommand) {
     return r;
 }
 
-function renderStorage(target, serverId, r) {
+function storageCsvRows(serverName, r) {
+    const rows = [];
+    const section = (title, headers, items, mapRow) => {
+        if (!items || !items.length) return;
+        rows.push([title]);
+        rows.push(headers);
+        items.forEach(it => rows.push(mapRow(it)));
+        rows.push([]);
+    };
+    const s = r.summary || {};
+    rows.push(["Summary"]);
+    rows.push(["total_data_mb", "total_index_mb", "db_count", "table_count", "reclaimable_mb"]);
+    rows.push([s.total_data_mb, s.total_index_mb, s.db_count, s.table_count, s.reclaimable_mb]);
+    rows.push([]);
+    section("Databases", ["name", "size_mb", "table_count"], r.databases,
+        d => [d.name, d.size_mb, d.table_count]);
+    section("Largest tables", ["schema", "table", "data_mb", "index_mb", "total_mb", "engine", "frag_pct"], r.largest_tables,
+        t => [t.schema, t.table, t.data_mb, t.index_mb, t.total_mb, t.engine, t.frag_pct]);
+    section("Growth warnings", ["schema", "table", "column", "current", "max", "pct_used", "column_type"], r.growth_warnings,
+        w => [w.schema, w.table, w.column, w.current, w.max, w.pct_used, w.column_type]);
+    section("Fragmented tables", ["schema", "table", "frag_pct", "data_free_mb", "reclaimable_mb"], r.fragmented_tables,
+        f => [f.schema, f.table, f.frag_pct, f.data_free_mb ?? f.reclaimable_mb]);
+    section("Unused indexes", ["schema", "table", "index"], r.unused_indexes,
+        u => [u.schema, u.table, u.index]);
+    section("Redundant indexes", ["schema", "table", "index", "covered_by"], r.redundant_indexes,
+        x => [x.schema, x.table, x.index, x.covered_by]);
+    return rows;
+}
+
+function exportStorageCsv(serverName, r) {
+    dbaDownloadCsv(`${serverName}_storage.csv`, storageCsvRows(serverName, r));
+}
+
+function renderStorage(target, serverId, r, serverName) {
     target.innerHTML = "";
     target.style.color = "";
 
     const [txt, cls] = ST_BADGE[r.status] || ST_BADGE.unknown;
     const head = el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" });
     head.appendChild(el("span", { className: cls, text: txt }));
+    const headRight = el("div", { style: "display:flex;align-items:center;gap:8px" });
     if (r.response_ms != null)
-        head.appendChild(el("span", { text: `${r.response_ms} ms`, style: "font-size:11px;color:var(--dba-text-4)" }));
+        headRight.appendChild(el("span", { text: `${r.response_ms} ms`, style: "font-size:11px;color:var(--dba-text-4)" }));
+    if (r.connected) {
+        const exportBtn = el("button", { text: "Export CSV", style:
+            "border:1px solid var(--dba-border);background:transparent;border-radius:4px;" +
+            "font-size:10px;padding:2px 8px;color:var(--dba-blue);cursor:pointer" });
+        exportBtn.onclick = () => exportStorageCsv(serverName || `server-${serverId}`, r);
+        headRight.appendChild(exportBtn);
+    }
+    head.appendChild(headRight);
     target.appendChild(head);
 
     if (!r.connected) {

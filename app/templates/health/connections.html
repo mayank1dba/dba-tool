@@ -11,9 +11,14 @@
         </div>
         <div class="dba-page-sub">{{ server.project.name }} · {{ server.hostname or server.ip_address }}:{{ server.port }} — live breakdown of where every connection originates.</div>
     </div>
-    <button class="btn btn-primary btn-sm d-flex align-items-center gap-1" onclick="loadConnections()">
-        <i class="ti ti-refresh" aria-hidden="true"></i> Refresh
-    </button>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1" onclick="exportConnectionsCsv()">
+            <i class="ti ti-download" aria-hidden="true"></i> Export CSV
+        </button>
+        <button class="btn btn-primary btn-sm d-flex align-items-center gap-1" onclick="loadConnections()">
+            <i class="ti ti-refresh" aria-hidden="true"></i> Refresh
+        </button>
+    </div>
 </div>
 
 <div id="conn-error" class="dba-pmm-banner" style="display:none;background:var(--dba-red-bg);border-color:rgba(220,38,38,.3);color:var(--dba-red)"></div>
@@ -71,6 +76,32 @@
 {% block scripts %}
 <script>
 const SERVER_ID = {{ server.id }};
+let lastConnData = null;
+
+function exportConnectionsCsv() {
+    if (!lastConnData || !lastConnData.ok) {
+        alert('No connection data loaded yet — click Refresh first.');
+        return;
+    }
+    const rows = [];
+    const section = (title, items, keyField) => {
+        if (!items || !items.length) return;
+        rows.push([title]);
+        rows.push([keyField, 'count']);
+        items.forEach(it => rows.push([it[keyField], it.count]));
+        rows.push([]);
+    };
+    rows.push(['Summary']);
+    rows.push(['total', 'external', 'internal']);
+    rows.push([lastConnData.total, lastConnData.external, lastConnData.internal]);
+    rows.push([]);
+    section('Series-wise (subnet /24)', lastConnData.series_wise, 'prefix');
+    section('Exact IP', lastConnData.exact_ip, 'ip');
+    section('By user', lastConnData.by_user, 'name');
+    section('By state', lastConnData.by_state, 'name');
+    section('By application', lastConnData.by_app, 'name');
+    dbaDownloadCsv(`{{ server.name }}_connections.csv`, rows);
+}
 
 function barList(containerId, items, keyField, maxRows) {
     const box = document.getElementById(containerId);
@@ -116,6 +147,7 @@ function loadConnections() {
     fetch(`/health/api/connections/${SERVER_ID}`)
         .then(r => r.json())
         .then(d => {
+            lastConnData = d;
             const err = document.getElementById('conn-error');
             if (!d.ok) {
                 err.textContent = 'Failed: ' + (d.message || 'unknown error');
