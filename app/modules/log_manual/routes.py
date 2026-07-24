@@ -13,6 +13,7 @@ Routes:
   GET  /log-manual/api/status/<job_id>           - poll job progress
   GET  /log-manual/api/results/<job_id>          - get parsed results (patterns + summary)
   GET  /log-manual/api/latest/<server_id>/<file> - most recent results for a server+file
+  GET  /log-manual/api/history/<server_id>       - past reports for a server (last 7 days)
   GET  /log-manual/api/individual/<job_id>       - paginated individual (raw) slow queries
   GET  /log-manual/api/export/<job_id>           - download CSV (?type=patterns|individual|suggestions)
 """
@@ -24,7 +25,7 @@ import os
 import threading
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, render_template, request, Response
@@ -260,6 +261,51 @@ def get_latest_results(server_id: int, filename: str):
         return jsonify(best)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
+
+
+# ── recent diagnostic history for a server ───────────────────────────────
+@log_manual_bp.route("/api/history/<int:server_id>")
+@login_required
+def get_history(server_id: int):
+    """
+    Every diagnosis run for this server in the last HISTORY_DAYS, newest
+    first — so a DBA can pick a specific past run to reopen (not just
+    whichever /api/latest guesses is "best"), across every file diagnosed
+    for this server, not just one filename.
+    """
+    HISTORY_DAYS = 7
+    server   = Server.query.get_or_404(server_id)
+    meta_dir = _log_root() / ".meta"
+    cutoff   = datetime.utcnow() - timedelta(days=HISTORY_DAYS)
+
+    reports = []
+    if meta_dir.exists():
+        for f in meta_dir.glob(f"{server.name}_*_results.json"):
+            try:
+                data = json.loads(f.read_text())
+            except Exception:
+                continue
+            gen_at = data.get("generated_at")
+            try:
+                gen_dt = datetime.fromisoformat(gen_at) if gen_at else None
+            except ValueError:
+                gen_dt = None
+            if gen_dt is not None and gen_dt < cutoff:
+                continue
+            job_id = f.stem[: -len("_results")].rsplit("_", 1)[-1]
+            summary = data.get("summary", {})
+            reports.append({
+                "job_id":         job_id,
+                "filename":       data.get("filename"),
+                "generated_at":   gen_at,
+                "threshold_ms":   data.get("threshold_ms"),
+                "total_slow_ops": summary.get("total_slow_ops"),
+                "collscans":      summary.get("collscans"),
+                "p99_ms":         summary.get("p99_ms"),
+            })
+
+    reports.sort(key=lambda r: r.get("generated_at") or "", reverse=True)
+    return jsonify(reports)
 
 
 # ── paginated individual (raw) slow queries ──────────────────────────────

@@ -35,59 +35,70 @@ document.addEventListener('DOMContentLoaded', lmLoadServers);
 function lmLoadServers() {
     fetch('/log-manual/api/servers')
         .then(r => r.json())
-        .then(data => { lmServers = data; lmRenderServerList(data); lmTryAutoResume(); })
+        .then(data => { lmServers = data; lmRenderServerList(data); })
         .catch(() => {
             document.getElementById('lm-server-list').innerHTML =
                 '<div style="font-size:12px;color:var(--dba-text-4)">Could not load servers.</div>';
         });
 }
 
-// ── resume last-viewed report ──────────────────────────────────────────────
-// The diagnostic report itself already lives on disk (logs/.meta/*) — the
-// only thing that was missing was remembering which one you were looking at
-// after navigating to another module and back. We persist that (not the
-// report data) in localStorage, and mirror it into the URL so a refresh,
-// bookmark, or shared link resumes the same report too.
-const LM_RESUME_KEY = 'lm_last_view';
+// ── recent diagnostic history for the selected server ─────────────────────
+// Reports already live on disk (logs/.meta/*) once run. Rather than jumping
+// straight to a result on page load, selecting a server shows every report
+// run for it in the last 7 days as a clickable list — you choose which one
+// (if any) to open.
+function lmLoadHistory(serverId, serverName) {
+    const section = document.getElementById('lm-history-section');
+    const nameEl  = document.getElementById('lm-history-server-name');
+    const listEl  = document.getElementById('lm-history-list');
+    if (!section) return;
+    section.style.display = 'block';
+    if (nameEl) nameEl.textContent = serverName;
+    listEl.innerHTML = '<div style="font-size:12px;color:var(--dba-text-4)">Loading…</div>';
 
-function lmSaveLastView(serverId, filename) {
-    try {
-        localStorage.setItem(LM_RESUME_KEY, JSON.stringify({server_id: serverId, filename}));
-    } catch (e) { /* localStorage unavailable (private mode, quota, etc.) — resume just won't persist */ }
-    try {
-        const params = new URLSearchParams({server: serverId, file: filename});
-        history.replaceState(null, '', `${window.location.pathname}?${params}`);
-    } catch (e) { /* ignore */ }
+    fetch(`/log-manual/api/history/${serverId}`)
+        .then(r => r.json())
+        .then(reports => lmRenderHistory(reports))
+        .catch(() => {
+            listEl.innerHTML = '<div style="font-size:12px;color:var(--dba-text-4)">Could not load history.</div>';
+        });
 }
 
-function lmGetResumeTarget() {
-    const params = new URLSearchParams(window.location.search);
-    const urlServer = params.get('server');
-    const urlFile   = params.get('file');
-    if (urlServer && urlFile) return {server_id: parseInt(urlServer), filename: urlFile};
-    try {
-        const saved = localStorage.getItem(LM_RESUME_KEY);
-        if (saved) return JSON.parse(saved);
-    } catch (e) { /* ignore */ }
-    return null;
+function lmRenderHistory(reports) {
+    const listEl = document.getElementById('lm-history-list');
+    if (!listEl) return;
+    if (!reports.length) {
+        listEl.innerHTML = '<div style="font-size:12px;color:var(--dba-text-4)">No diagnostics run for this server in the last 7 days.</div>';
+        return;
+    }
+    listEl.innerHTML = reports.map(r => {
+        const collscanBadge = r.collscans > 0
+            ? `<span class="badge bg-danger" style="font-size:9px">${lmN(r.collscans)} COLLSCAN</span>` : '';
+        return `<div class="lm-file-item" onclick="lmOpenHistoryReport('${r.job_id}')" style="margin-bottom:6px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                <span style="font-size:12px;font-weight:500;color:var(--dba-text-1)">${r.filename||'—'}</span>
+                <span style="display:flex;align-items:center;gap:6px">
+                    <span class="badge bg-secondary" style="font-size:9px">threshold ${lmN(r.threshold_ms)}ms</span>
+                    ${collscanBadge}
+                    <span style="font-size:11px;color:var(--dba-blue)">View report →</span>
+                </span>
+            </div>
+            <div style="font-size:10px;color:var(--dba-text-4);margin-top:2px">
+                ${lmN(r.total_slow_ops)} slow queries · worst ${lmMs(r.p99_ms)} · generated ${lmFormatTs(r.generated_at)}
+            </div>
+        </div>`;
+    }).join('');
 }
 
-function lmTryAutoResume() {
-    const target = lmGetResumeTarget();
-    if (!target) return;
-    const server = lmServers.find(s => s.id === target.server_id);
-    if (!server) return;
-
-    lmSelectServer(server.id, server.name, server.engine);
-    lmSelected.filename = target.filename;
-
-    fetch(`/log-manual/api/latest/${target.server_id}/${encodeURIComponent(target.filename)}`)
+function lmOpenHistoryReport(jobId) {
+    fetch(`/log-manual/api/results/${jobId}`)
         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
         .then(data => {
+            lmCurrentJobId = jobId;
             lmRenderResults(data);
             lmShowPage('results');
         })
-        .catch(() => { /* report no longer available (expired/cleaned up) — quietly stay on Page 1 */ });
+        .catch(e => alert(`Could not load report: ${e.message}`));
 }
 
 // ── page switching ─────────────────────────────────────────────────────────
@@ -172,6 +183,8 @@ function lmSelectServer(id, name, engine) {
     fetch(`/log-manual/api/scan/${id}`)
         .then(r => r.json())
         .then(data => lmRenderFileList(data));
+
+    lmLoadHistory(id, name);
 }
 
 // ── file list ─────────────────────────────────────────────────────────────
@@ -256,7 +269,6 @@ function lmViewLatest(serverId, filename) {
         .then(data => {
             lmRenderResults(data);
             lmShowPage('results');
-            lmSaveLastView(serverId, filename);
         })
         .catch(e => alert(`Could not load results: ${e.message}`));
 }
