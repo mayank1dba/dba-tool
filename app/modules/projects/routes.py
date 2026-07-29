@@ -13,6 +13,7 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 
 from app.extensions import db
 from app.models.project import Project
+from app.modules.schema_diff.loader import project_dir
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,12 @@ def create_project():
             db.session.add(project)
             db.session.commit()
             logger.info("Created project '%s'", name)
+
+            try:
+                project_dir(project.name).mkdir(parents=True, exist_ok=True)
+            except OSError:
+                logger.exception("Could not create snapshot directory for project '%s'", name)
+
             flash(f"Project '{name}' created.", "success")
             return redirect(url_for("projects.list_projects"))
         except Exception:
