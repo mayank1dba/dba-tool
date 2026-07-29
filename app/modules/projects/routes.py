@@ -9,7 +9,7 @@ redirect pattern that every future module will reuse.
 import logging
 
 from flask_login import login_required
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
 from app.extensions import db
 from app.models.project import Project
@@ -76,10 +76,16 @@ def create_project():
             db.session.commit()
             logger.info("Created project '%s'", name)
 
-            try:
-                project_dir(project.name).mkdir(parents=True, exist_ok=True)
-            except OSError:
-                logger.exception("Could not create snapshot directory for project '%s'", name)
+            # Skip under TESTING: the test suite creates real Project rows
+            # against an in-memory DB that's discarded after each test, but
+            # a mkdir() is a real filesystem side effect that wouldn't be —
+            # it would otherwise pollute the real snapshot directory on every
+            # test run (mirrors app/scheduler.py's own TESTING skip).
+            if not current_app.config.get("TESTING"):
+                try:
+                    project_dir(project.name).mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    logger.exception("Could not create snapshot directory for project '%s'", name)
 
             flash(f"Project '{name}' created.", "success")
             return redirect(url_for("projects.list_projects"))
