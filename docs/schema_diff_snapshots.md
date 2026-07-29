@@ -24,6 +24,58 @@ environment resolution isolated so it could later be swapped for a
 DB-backed `Environment` model without touching the comparison engine or the
 UI flow — nothing outside `loader.py` would need to change.
 
+## Quick start — generating your first snapshot
+
+1. **Make sure the Project already exists** in the Projects page (Schema
+   Diff never creates projects — it only reads the existing list). Since
+   d94dc5b, creating a project auto-creates `snapshots/<project.name>/`;
+   for a project created before that, just `mkdir` it once by hand.
+2. **Pick an environment name** (e.g. `Production`, `DR`, `UAT`) — this is
+   only ever a folder name, not something configured anywhere else.
+3. **Run the extraction script for your engine**, pointing `--out-dir` at
+   the **project's** own subdirectory (not a generic path, and not the
+   engine file itself) — the script appends `<environment>/<engine>.json`
+   on its own:
+
+   ```bash
+   # MySQL / MariaDB
+   python3 scripts/schema_diff/extract_mysql.py \
+       --site Production --host db1.prod.internal \
+       --user snapshot_ro --password-file /etc/dba-tool/prod-mysql.pass \
+       --out-dir /home/dba_tool/snapshots/<ProjectName>
+
+   # MongoDB
+   python3 scripts/schema_diff/extract_mongo.py \
+       --site Production --host db1.prod.internal \
+       --user snapshot_ro --password-file /etc/dba-tool/prod-mongo.pass \
+       --out-dir /home/dba_tool/snapshots/<ProjectName>
+
+   # PostgreSQL
+   python3 scripts/schema_diff/extract_postgres.py \
+       --site Production --host db1.prod.internal --dbname shop \
+       --user snapshot_ro --password-file /etc/dba-tool/prod-pg.pass \
+       --out-dir /home/dba_tool/snapshots/<ProjectName>
+   ```
+
+   Common mistakes: there is no `--output` flag (use `--out-dir`, a
+   *directory*); `--site`, `--user`, and `--out-dir` are all required with
+   no defaults; `--out-dir` must be the **project's** folder under
+   `SNAPSHOT_STORE_PATH`, matching an existing Project's name exactly —
+   not an arbitrary path.
+4. **Confirm it landed correctly**:
+   `snapshots/<ProjectName>/Production/mysql.json` (or `mongo.json` /
+   `postgres.json`) should now exist. The script prints the full path and
+   object count on success, and always exits non-zero with a message on
+   `stderr` on failure — nothing it does can silently produce a bad file.
+5. **Open Schema Diff in the app** — the new environment appears
+   immediately in that project's per-project environment picker on the
+   Setup page (no restart needed), and defaults to "Production" if that's
+   what you named it.
+
+Repeat step 3 for every project + environment you want to compare, then
+follow the same steps under **Generating snapshots — cron/systemd** below
+to automate it instead of running it by hand each time.
+
 ```
 snapshots/
     <project.name>/
