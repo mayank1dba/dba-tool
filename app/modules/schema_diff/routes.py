@@ -1,13 +1,17 @@
 """
-Schema Diff — engine-specific schema comparison across environments within
-a Project, reading only pre-generated JSON snapshots (see loader.py and
+Schema Diff — engine-specific schema comparison across N projects (2..N),
+each contributing one snapshot at a per-project-chosen environment, reading
+only pre-generated JSON snapshots (see loader.py and
 docs/schema_diff_snapshots.md). Never connects to a customer database.
 
 Project-scoped: the Project list always comes from the existing Project
 model (app/models/project.py) — the same table every other module uses —
-never from scanning the snapshot directory. Once a Project is chosen,
-snapshots are looked up under SNAPSHOT_STORE_PATH/<project.name>/, so two
-projects can each have an environment named e.g. "prod" without colliding.
+never from scanning the snapshot directory. Environments are NOT a
+database concept — they're just subdirectory names discovered under each
+project's own snapshot folder (see loader.py's module docstring for the
+rationale). Keeping environment resolution isolated in loader.py means a
+future move to a DB-backed Environment model would only touch loader.py's
+internals, not this module's route contracts or the frontend.
 
 Same architecture as Log Insight Manually otherwise: an instant-loading
 Setup page, a comparison run that's fast enough to be synchronous (no
@@ -18,8 +22,8 @@ same lesson learned from log_manual's job store.
 
 Routes:
   GET  /schema-diff/                                       - Setup page (Page 1)
-  GET  /schema-diff/api/environments                       - environments + snapshot status, for one project+engine
-  POST /schema-diff/api/compare                             - run a comparison, returns {result_id}
+  GET  /schema-diff/api/environments                       - environments + default, for one project+engine
+  POST /schema-diff/api/compare                             - run an N-way comparison, returns {result_id}
   GET  /schema-diff/api/results/<result_id>                  - full comparison result (Page 2)
   GET  /schema-diff/api/results/<result_id>/object/<key>     - one object's detail rows (Page 3)
   GET  /schema-diff/api/export/<result_id>                   - CSV/JSON export (?format=csv|json)
@@ -38,9 +42,9 @@ from app.models.project import Project
 from app.modules.schema_diff.compare import DEFAULT_OPTIONS, build_detail_rows, compare_sites
 from app.modules.schema_diff.loader import (
     ENGINES,
+    default_environment,
     environment_status,
     environments_for_engine,
-    list_environments,
     load_many,
     snapshot_root,
 )
@@ -90,17 +94,20 @@ def index():
 @schema_diff_bp.route("/api/environments")
 @login_required
 def api_environments():
-    """Every environment within one project that could have a snapshot for
-    one engine, including environments with NO snapshot for it yet — used
-    for the Setup page's reference/compare pickers and the "snapshot
-    status" panel (Setup page now, Summary dashboard later)."""
+    """Every environment within one project that has a snapshot for one
+    engine (plus a suggested default) — called once per project each time
+    it's checked/unchecked on the Setup page, and again if the engine
+    changes while projects are already checked."""
     project = Project.query.get_or_404(request.args.get("project_id", type=int))
     engine = request.args.get("engine", "")
     if engine not in ENGINES:
         return jsonify({"error": f"engine must be one of {ENGINES}"}), 400
 
-    environments = list_environments(project.name)
-    return jsonify([environment_status(project.name, env, engine) for env in environments])
+    envs = environments_for_engine(project.name, engine)
+    return jsonify({
+        "environments": [environment_status(project.name, env, engine) for env in envs],
+        "default": default_environment(project.name, engine),
+    })
 
 
 # ── comparison run ─────────────────────────────────────────────────────────
@@ -108,38 +115,59 @@ def api_environments():
 @login_required
 def api_compare():
     data = request.get_json() or {}
-    project_id = data.get("project_id")
     engine = data.get("engine")
-    reference_environment = data.get("reference_environment")
-    compare_environments = data.get("compare_environments") or []
+    raw_projects = data.get("projects") or []
+    baseline_project_id = data.get("baseline_project_id")
     search_object = (data.get("search_object") or "").strip()
     options = {**DEFAULT_OPTIONS, **(data.get("options") or {})}
 
-    project = Project.query.get(project_id) if project_id else None
-    if not project:
-        return jsonify({"error": "A valid project_id is required"}), 400
     if engine not in ENGINES:
         return jsonify({"error": f"engine must be one of {ENGINES}"}), 400
-    if not reference_environment or not compare_environments:
-        return jsonify({"error": "reference_environment and at least one compare environment are required"}), 400
+    if len(raw_projects) < 2:
+        return jsonify({"error": "Select at least 2 projects to compare"}), 400
 
-    all_envs = [reference_environment] + [e for e in compare_environments if e != reference_environment]
-    snaps = load_many(project.name, all_envs, engine)
-    flat = {env: flatten(engine, snap) for env, snap in snaps.items()}
-    comparison = compare_sites(engine, reference_environment, flat, options, search_object)
+    seen_ids = set()
+    entries = []
+    for p in raw_projects:
+        pid = p.get("project_id")
+        environment = (p.get("environment") or "").strip()
+        if pid in seen_ids:
+            return jsonify({"error": "Each project can only be selected once"}), 400
+        seen_ids.add(pid)
+        project = Project.query.get(pid)
+        if not project:
+            return jsonify({"error": f"Unknown project_id: {pid}"}), 400
+        if not environment:
+            return jsonify({"error": f"An environment is required for project '{project.name}'"}), 400
+        entries.append({"project_id": project.id, "project_name": project.name, "environment": environment})
+
+    if baseline_project_id not in seen_ids:
+        return jsonify({"error": "baseline_project_id must be one of the selected projects"}), 400
+
+    # Baseline first, then the rest in the order they were submitted.
+    entries.sort(key=lambda e: 0 if e["project_id"] == baseline_project_id else 1)
+    baseline_name = entries[0]["project_name"]
+
+    selections = [(e["project_name"], e["environment"]) for e in entries]
+    snaps = load_many(selections, engine)
+    flat = {name: flatten(engine, snap) for name, snap in snaps.items()}
+    comparison = compare_sites(engine, baseline_name, flat, options, search_object)
 
     result_id = str(uuid.uuid4())[:8]
     result = {
         "id": result_id,
-        "project_id": project.id,
-        "project_name": project.name,
         "engine": engine,
-        "reference_environment": reference_environment,
-        "compare_environments": compare_environments,
+        "baseline_project_id": baseline_project_id,
+        "baseline_project_name": baseline_name,
+        "projects": entries,
         "options": options,
         "search_object": search_object,
         "generated_at": datetime.utcnow().isoformat(),
-        "snapshot_status": [environment_status(project.name, e, engine) for e in comparison["all_sites"]],
+        "snapshot_status": [
+            {**environment_status(e["project_name"], e["environment"], engine),
+             "project_id": e["project_id"], "project_name": e["project_name"]}
+            for e in entries
+        ],
         **comparison,
     }
     _save_result(result_id, result)
@@ -166,20 +194,26 @@ def api_get_object_detail(result_id, object_key):
     if not obj_summary:
         return jsonify({"error": "Object not found in this result"}), 404
 
-    all_envs = result["all_sites"]
+    all_sites = result["all_sites"]
     if obj_summary["status"] == "missing":
         return jsonify({
-            "key": object_key, "type": obj_summary["type"], "all_sites": all_envs,
+            "key": object_key, "type": obj_summary["type"], "all_sites": all_sites,
+            "projects": result["projects"],
             "sites_present": obj_summary["sites_present"], "rows": [],
             "missing_note": f"Present in {', '.join(obj_summary['sites_present'])} only.",
         })
 
     engine = result["engine"]
-    snaps = load_many(result["project_name"], all_envs, engine)
-    flat = {env: flatten(engine, snap) for env, snap in snaps.items()}
-    sites_objs = {e: flat[e][object_key] for e in all_envs}
+    by_name = {e["project_name"]: e["environment"] for e in result["projects"]}
+    selections = [(name, by_name[name]) for name in all_sites]
+    snaps = load_many(selections, engine)
+    flat = {name: flatten(engine, snap) for name, snap in snaps.items()}
+    sites_objs = {s: flat[s][object_key] for s in all_sites}
     rows = build_detail_rows(obj_summary["type"], sites_objs, result["options"])
-    return jsonify({"key": object_key, "type": obj_summary["type"], "all_sites": all_envs, "rows": rows})
+    return jsonify({
+        "key": object_key, "type": obj_summary["type"], "all_sites": all_sites,
+        "projects": result["projects"], "rows": rows,
+    })
 
 
 @schema_diff_bp.route("/api/export/<result_id>")
@@ -196,7 +230,7 @@ def api_export(result_id):
 
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["object", "type", "status", "environments_present", "hard_diffs", "soft_diffs"])
+    w.writerow(["object", "type", "status", "projects_present", "hard_diffs", "soft_diffs"])
     for o in result["objects"]:
         w.writerow([
             o["key"], o["type"], o["status"], "; ".join(o["sites_present"]),

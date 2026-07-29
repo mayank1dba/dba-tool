@@ -12,8 +12,8 @@ See docs/schema_diff_snapshots.md for the full JSON shape and for
 scheduling this via cron/systemd.
 
 Usage:
-    python3 extract_mysql.py --site Delhi --host db1.delhi.internal \\
-        --user snapshot_ro --password-file /etc/dba-tool/delhi.pass \\
+    python3 extract_mysql.py --site Production --host db1.prod.internal \\
+        --user snapshot_ro --password-file /etc/dba-tool/prod.pass \\
         --out-dir /mnt/shared/snapshots
 
 Requires: pymysql (already in requirements.txt)

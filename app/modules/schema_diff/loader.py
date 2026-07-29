@@ -3,20 +3,28 @@ Schema Diff — snapshot loader.
 
 The ONLY place in this module that touches the filesystem for snapshot
 data. Schema Diff never connects to a customer database directly — every
-environment's schema comes from a JSON file already sitting in
+project+environment's schema comes from a JSON file already sitting in
 SNAPSHOT_STORE_PATH, written ahead of time by the extraction scripts under
 scripts/schema_diff/ (see docs/schema_diff_snapshots.md).
 
-Snapshots are scoped by Project (the existing app/models/project.py
-Project, not a Schema-Diff-specific concept):
+Hierarchy: Project -> Environment -> Engine -> Snapshot.
 
     SNAPSHOT_STORE_PATH/<project.name>/<environment>/<engine>.json
 
-The Project list itself is never read from this directory — it always
-comes from the Project table (see routes.py's /api/projects, which just
-queries Project directly, same as every other module already does). This
-loader only ever lists *environments* (folders) within one already-chosen
-project's own subdirectory.
+The Project list itself always comes from the existing Project table (see
+routes.py's index(), which just queries Project directly, same as every
+other module already does) — never from scanning this directory. Within a
+chosen project, *environments* are just subdirectory names discovered on
+disk (deliberately not a DB-backed concept — see module docstring in
+routes.py for why): "Production", "DR", "UAT", whatever a given project
+happens to have. Two different projects can each have an environment
+literally named "Production" without colliding, since the project name is
+always the outer directory.
+
+Every function here is keyed by (project_name, environment, engine) or a
+subset of those — this module has no notion of "the current comparison"
+or which environment is "the" one for a project; that choice is made by
+the caller (routes.py) per request, defaulting via default_environment().
 
 Mirrors log_manual's philosophy: never raise on missing/bad data, always
 return something the route can render as an empty/error state.
@@ -35,6 +43,9 @@ _ENGINE_FILENAMES = {
     "mongodb": "mongo.json",
     "postgresql": "postgres.json",
 }
+
+# Preferred default environment name when a project has one, case-insensitive.
+_PREFERRED_DEFAULT_ENV = "production"
 
 
 def snapshot_root() -> Path:
@@ -79,8 +90,8 @@ def environments_for_engine(project_name: str, engine: str) -> list:
 def environment_status(project_name: str, environment: str, engine: str) -> dict:
     """
     Freshness/availability info for one project+environment+engine, without
-    loading the full body — used for the Setup page's environment pickers
-    and the Summary dashboard's "snapshot status per environment" panel.
+    loading the full body — used for the Setup page's per-project
+    environment picker and the Summary dashboard's "snapshot status" panel.
     """
     path = _snapshot_path(project_name, environment, engine)
     if not path.exists():
@@ -110,6 +121,36 @@ def environment_status(project_name: str, environment: str, engine: str) -> dict
     }
 
 
+def default_environment(project_name: str, engine: str):
+    """
+    The environment the per-project picker should preselect: "Production"
+    (case-insensitive) if this project has a snapshot for it under this
+    engine, otherwise whichever available environment has the most recent
+    snapshot. Returns None if the project has no snapshot for this engine
+    at all — callers must handle that (e.g. disable Run / flag the project
+    row) rather than assume a default always exists.
+    """
+    envs = environments_for_engine(project_name, engine)
+    if not envs:
+        return None
+    for env in envs:
+        if env.strip().lower() == _PREFERRED_DEFAULT_ENV:
+            return env
+
+    best_env, best_key = None, None
+    for env in envs:
+        path = _snapshot_path(project_name, env, engine)
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0
+        status = environment_status(project_name, env, engine)
+        key = (status.get("generated_at") or "", mtime)
+        if best_key is None or key > best_key:
+            best_key, best_env = key, env
+    return best_env
+
+
 def load_snapshot(project_name: str, environment: str, engine: str):
     """
     Full parsed snapshot body for one project+environment+engine, or None
@@ -124,6 +165,12 @@ def load_snapshot(project_name: str, environment: str, engine: str):
         return None
 
 
-def load_many(project_name: str, environments: list, engine: str) -> dict:
-    """{environment: snapshot_or_None} for every requested environment, for a comparison run."""
-    return {env: load_snapshot(project_name, env, engine) for env in environments}
+def load_many(selections: list, engine: str) -> dict:
+    """
+    selections: [(project_name, environment), ...] — one entry per project
+    being compared, each with its own chosen environment. Returns
+    {project_name: snapshot_or_None}, keyed by project name (project names
+    are unique — enforced by the Projects module), for a comparison run.
+    """
+    return {project_name: load_snapshot(project_name, environment, engine)
+            for project_name, environment in selections}

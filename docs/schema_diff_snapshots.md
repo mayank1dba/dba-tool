@@ -8,19 +8,30 @@ and dropped into a shared snapshot directory the Flask app reads from.
 Snapshots are scoped by **Project** — the same `Project` every other module
 in this tool already uses (`app/models/project.py`, managed under the
 Projects page). Schema Diff does not maintain its own project list or
-config: the Project must already exist in the Projects module before its
-snapshots can be placed/found, and Schema Diff's Setup page simply lets you
-pick one of the existing Projects, then an engine, then an environment
-within that Project.
+config: a Project must already exist in the Projects module before its
+snapshots can be placed/found.
+
+Schema Diff compares **any number of projects (2 or more) at once**, not
+just two — pick an engine, check 2+ projects, pick a per-project
+environment (each project can be on a different environment — e.g. Tata on
+"Production" vs Info on "DR"), pick one of the selected projects as the
+**baseline**, and run. Every other selected project is compared against the
+baseline, plus an overall N-way summary/matrix across all of them.
+"Environment" is deliberately **not** a database concept — it's just a
+subdirectory name discovered on disk under each project's own folder (see
+`app/modules/schema_diff/loader.py`'s module docstring). This keeps
+environment resolution isolated so it could later be swapped for a
+DB-backed `Environment` model without touching the comparison engine or the
+UI flow — nothing outside `loader.py` would need to change.
 
 ```
 snapshots/
     <project.name>/
-        Delhi/
+        Production/
             mysql.json
             mongo.json
             postgres.json
-        Mumbai/
+        DR/
             mysql.json
             mongo.json
             postgres.json
@@ -42,6 +53,20 @@ snapshots/
   they come directly from the Project you picked and the folder names you
   create.
 
+### Default environment per project
+
+When you check a project on the Setup page, its environment dropdown
+auto-selects a default so simple cases (comparing everyone's "Production")
+need zero extra clicks:
+
+1. An environment literally named `Production` (case-insensitive), if this
+   project has a snapshot for it under the chosen engine.
+2. Otherwise, whichever environment has the most recently generated
+   snapshot for that engine.
+
+You can always override the picked environment per project before running
+— e.g. to compare Tata's "DR" against Info's "Production".
+
 ## Why a snapshot, not a live connection
 
 Environments being compared are isolated customer environments — the tool
@@ -58,8 +83,8 @@ Each file is one point-in-time snapshot. To keep history instead of
 overwriting, name it with a timestamp and let the loader pick the latest:
 
 ```
-snapshots/Tata_Servetel/Delhi/mysql.json                    # always the newest (symlink or plain overwrite)
-snapshots/Tata_Servetel/Delhi/mysql.2026-07-24T030000Z.json # optional dated copies for history
+snapshots/Tata_Servetel/Production/mysql.json                    # always the newest (symlink or plain overwrite)
+snapshots/Tata_Servetel/Production/mysql.2026-07-24T030000Z.json # optional dated copies for history
 ```
 
 The loader (`app/modules/schema_diff/loader.py`) resolves "Latest" by
@@ -75,10 +100,10 @@ implemented vs. planned).
 {
   "schema_version": "1.0",
   "engine": "mysql | mongodb | postgresql",
-  "site": "Delhi",
+  "site": "Production",
   "generated_at": "2026-07-24T03:00:00Z",
   "server_version": "8.0.39",
-  "generator": {"host": "db1.delhi.internal", "duration_ms": 842},
+  "generator": {"host": "db1.prod.internal", "duration_ms": 842},
   ... engine-specific body, see below ...
 }
 ```
@@ -92,7 +117,7 @@ snapshots — bump it if you change the shape below.
 {
   "schema_version": "1.0",
   "engine": "mysql",
-  "site": "Delhi",
+  "site": "Production",
   "generated_at": "2026-07-24T03:00:00Z",
   "server_version": "8.0.39",
   "databases": {
@@ -147,7 +172,7 @@ documents from a customer's live data is out of scope for a schema tool).
 {
   "schema_version": "1.0",
   "engine": "mongodb",
-  "site": "Delhi",
+  "site": "Production",
   "generated_at": "2026-07-24T03:00:00Z",
   "server_version": "7.0.5",
   "databases": {
@@ -177,7 +202,7 @@ triggers, functions/procedures, and (optionally) extensions.
 {
   "schema_version": "1.0",
   "engine": "postgresql",
-  "site": "Delhi",
+  "site": "Production",
   "generated_at": "2026-07-24T03:00:00Z",
   "server_version": "16.2",
   "schemas": {
@@ -250,15 +275,15 @@ project name must exactly match an existing Project's name in the Projects
 page.
 
 ```bash
-# One-off, writes snapshots/Tata_Servetel/Delhi/mysql.json
+# One-off, writes snapshots/Tata_Servetel/Production/mysql.json
 python3 scripts/schema_diff/extract_mysql.py \
-    --site Delhi --host db1.delhi.internal --user snapshot_ro --password '...' \
+    --site Production --host db1.prod.internal --user snapshot_ro --password '...' \
     --out-dir /path/to/snapshots/Tata_Servetel
 
 # Nightly via cron (03:00, staggered from the app's own 03:00/03:15 cleanup jobs)
 30 3 * * * /usr/bin/python3 /opt/dba-tool/scripts/schema_diff/extract_mysql.py \
-    --site Delhi --host db1.delhi.internal --user snapshot_ro \
-    --password-file /etc/dba-tool/delhi-mysql.pass --out-dir /mnt/shared/snapshots/Tata_Servetel >> /var/log/schema_diff_extract.log 2>&1
+    --site Production --host db1.prod.internal --user snapshot_ro \
+    --password-file /etc/dba-tool/prod-mysql.pass --out-dir /mnt/shared/snapshots/Tata_Servetel >> /var/log/schema_diff_extract.log 2>&1
 ```
 
 A systemd timer works the same way — a oneshot service running the script

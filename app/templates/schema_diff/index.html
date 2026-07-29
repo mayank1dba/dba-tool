@@ -8,42 +8,28 @@
 <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
   <div>
     <div class="dba-page-title"><i class="ti ti-git-compare" aria-hidden="true"></i> Schema Diff</div>
-    <div class="dba-page-sub">Compare database schemas across environments within a project, using locally generated snapshots — never connects to a customer database directly.</div>
+    <div class="dba-page-sub">Compare database schemas across any number of projects, using locally generated snapshots — never connects to a customer database directly.</div>
   </div>
 </div>
 
+{% if not projects %}
+<div class="dba-metric-card mb-3" style="font-size:12px;color:var(--dba-text-4)">
+  No projects found. <a href="{{ url_for('projects.list_projects') }}">Create one</a> first — Schema Diff always
+  reuses the existing Projects list, it never maintains its own.
+</div>
+{% endif %}
+
 <div class="row g-3 mb-3">
 
-  <!-- Step 1: Project -->
+  <!-- Step 1: Engine -->
   <div class="col-md-2">
     <div class="dba-metric-card h-100">
       <div class="dba-section-label mb-2">
-        <span class="badge bg-primary me-1">1</span> Project
-      </div>
-      {% if projects %}
-      <select class="form-select form-select-sm" id="sd-project-select" onchange="sdSelectProject(this.value)">
-        <option value="">Select a project…</option>
-        {% for p in projects %}
-        <option value="{{ p.id }}">{{ p.name }}</option>
-        {% endfor %}
-      </select>
-      {% else %}
-      <div style="font-size:12px;color:var(--dba-text-4)">
-        No projects found. <a href="{{ url_for('projects.list_projects') }}">Create one</a> first.
-      </div>
-      {% endif %}
-    </div>
-  </div>
-
-  <!-- Step 2: Engine -->
-  <div class="col-md-2">
-    <div class="dba-metric-card h-100">
-      <div class="dba-section-label mb-2">
-        <span class="badge bg-secondary me-1">2</span> Engine
+        <span class="badge bg-primary me-1">1</span> Engine
       </div>
       <div class="d-flex flex-column gap-2" id="sd-engine-list">
         {% for eng in engines %}
-        <button class="btn btn-outline-secondary text-start sd-engine-btn" data-engine="{{ eng }}" disabled
+        <button class="btn btn-outline-secondary text-start sd-engine-btn" data-engine="{{ eng }}"
                 onclick="sdSelectEngine('{{ eng }}', this)">
           <i class="ti {{ 'ti-database' if eng=='mysql' else 'ti-leaf' if eng=='mongodb' else 'ti-elephant' }}" aria-hidden="true"></i>
           {{ {'mysql':'MySQL','mongodb':'MongoDB','postgresql':'PostgreSQL'}[eng] }}
@@ -53,28 +39,35 @@
     </div>
   </div>
 
-  <!-- Step 3: Environments (reference + compare) -->
+  <!-- Step 2: Projects (multi-select) + per-project environment -->
   <div class="col-md-4">
     <div class="dba-metric-card h-100">
       <div class="dba-section-label mb-2">
-        <span class="badge bg-secondary me-1">3</span> Environments
-        <span id="sd-engine-tag" style="font-size:11px;color:var(--dba-text-4);margin-left:4px"></span>
+        <span class="badge bg-secondary me-1">2</span> Projects
+        <span style="font-size:11px;color:var(--dba-text-4);font-weight:400">— select 2 or more</span>
       </div>
-      <div id="sd-sites-placeholder" style="font-size:12px;color:var(--dba-text-4)">Select a project and engine first</div>
-      <div id="sd-sites-body" style="display:none">
-        <label style="font-size:11px;color:var(--dba-text-3);display:block;margin-bottom:3px">Reference environment</label>
-        <select class="form-select form-select-sm mb-3" id="sd-reference-site" onchange="sdOptionsChanged()"></select>
-
-        <label style="font-size:11px;color:var(--dba-text-3);display:block;margin-bottom:3px">Compare against</label>
-        <div id="sd-compare-sites" style="max-height:160px;overflow-y:auto;border:1px solid var(--dba-border);border-radius:7px;padding:8px"></div>
-
-        <div class="mt-3">
-          <label style="font-size:11px;color:var(--dba-text-3);display:block;margin-bottom:3px">Snapshot version</label>
-          <select class="form-select form-select-sm" id="sd-snapshot-version" disabled>
-            <option>Latest</option>
-          </select>
+      <div id="sd-project-list" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+        {% for p in projects %}
+        <div class="sd-project-row" data-project-id="{{ p.id }}" data-project-name="{{ p.name }}">
+          <label class="d-flex align-items-center gap-2" style="font-size:13px">
+            <input type="checkbox" class="sd-project-check" value="{{ p.id }}" onchange="sdToggleProject(this)">
+            <span style="min-width:110px">{{ p.name }}</span>
+          </label>
+          <select class="form-select form-select-sm sd-project-env" style="display:none" onchange="sdEnvChanged(this)"></select>
         </div>
+        {% endfor %}
       </div>
+    </div>
+  </div>
+
+  <!-- Step 3: Baseline project -->
+  <div class="col-md-2">
+    <div class="dba-metric-card h-100">
+      <div class="dba-section-label mb-2">
+        <span class="badge bg-secondary me-1">3</span> Baseline
+      </div>
+      <div id="sd-baseline-placeholder" style="font-size:12px;color:var(--dba-text-4)">Select 2+ projects first</div>
+      <div id="sd-baseline-list" style="display:none;display:flex;flex-direction:column;gap:6px"></div>
     </div>
   </div>
 
@@ -106,7 +99,7 @@
   </div>
 </div>
 
-<!-- Snapshot status for every site -->
+<!-- Snapshot status for every selected project+environment -->
 <div class="dba-metric-card" id="sd-status-section" style="display:none">
   <div class="dba-section-label mb-2">
     <i class="ti ti-list-check" aria-hidden="true"></i> Snapshot status
@@ -170,8 +163,8 @@
         <tr>
           <th>Object name</th>
           <th>Type</th>
-          <th>Environments present</th>
-          <th>Status</th>
+          <th>Baseline status</th>
+          <th>Project status matrix</th>
           <th>Differences</th>
           <th></th>
         </tr>
@@ -217,11 +210,17 @@
 <style>
 .sd-engine-btn.active{border-color:var(--dba-blue);background:var(--dba-blue-bg);color:var(--dba-blue)}
 .sd-site-check{display:flex;align-items:center;gap:8px;padding:4px 2px;font-size:12px}
+.sd-project-row{display:flex;align-items:center;gap:8px;padding:3px 2px}
+.sd-project-row .sd-project-env{width:auto;flex:1;font-size:11px}
+.sd-baseline-radio{display:flex;align-items:center;gap:8px;font-size:13px;padding:3px 2px}
 .sd-status-row{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:0.5px solid var(--dba-border);font-size:12px}
 .sd-status-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
 .sd-summary-card{background:var(--dba-bg-card);border:1px solid var(--dba-border);border-radius:8px;padding:10px 14px}
 .sd-summary-card-label{font-size:10px;color:var(--dba-text-4);margin-bottom:3px}
 .sd-summary-card-val{font-size:20px;font-weight:600}
+.sd-matrix-badge{display:inline-block;font-size:9px;padding:1px 5px;border-radius:4px;margin:1px;white-space:nowrap}
+.sd-matrix-badge.ok{background:var(--dba-green-bg);color:var(--dba-green)}
+.sd-matrix-badge.missing{background:var(--dba-red-bg);color:var(--dba-red)}
 .sd-detail-row-hard td{background:var(--dba-red-bg)}
 .sd-detail-row-soft td{background:var(--dba-amber-bg)}
 .sd-detail-section-hdr td{background:var(--dba-bg-hover);font-weight:600;font-size:10px;

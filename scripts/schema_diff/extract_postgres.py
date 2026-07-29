@@ -12,8 +12,8 @@ materialized views, sequences, triggers, functions/procedures, and
 See docs/schema_diff_snapshots.md for the full JSON shape.
 
 Usage:
-    python3 extract_postgres.py --site Delhi --host db1.delhi.internal \\
-        --dbname shop --user snapshot_ro --password-file /etc/dba-tool/delhi.pass \\
+    python3 extract_postgres.py --site Production --host db1.prod.internal \\
+        --dbname shop --user snapshot_ro --password-file /etc/dba-tool/prod.pass \\
         --out-dir /mnt/shared/snapshots
 
 Requires: psycopg2-binary (already in requirements.txt)
