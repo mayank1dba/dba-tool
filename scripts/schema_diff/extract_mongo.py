@@ -65,7 +65,7 @@ def connect(args):
 def extract_indexes(coll):
     out = []
     for name, spec in coll.index_information().items():
-        keys = [[k, v if not isinstance(v, str) else v] for k, v in spec.get("key", [])]
+        keys = [[k, v] for k, v in spec.get("key", [])]
         out.append({
             "name": name,
             "keys": keys,
@@ -82,9 +82,12 @@ def extract_database(db):
         name = info["name"]
         if name.startswith("system."):
             continue
+        # Views have no storage of their own and can't hold indexes —
+        # listIndexes on one raises CommandNotSupportedOnView.
+        coll_type = info.get("type", "collection")
         collections[name] = {
-            "type": info.get("type", "collection"),
-            "indexes": extract_indexes(db[name]),
+            "type": coll_type,
+            "indexes": extract_indexes(db[name]) if coll_type != "view" else [],
         }
     return {"collections": collections}
 
