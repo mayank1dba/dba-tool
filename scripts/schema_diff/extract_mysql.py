@@ -70,10 +70,16 @@ def list_databases(cur, only):
 
 
 def extract_columns(cur, db, table):
+    # Every column explicitly aliased — some MySQL servers report
+    # information_schema column names back in uppercase (e.g. TABLE_NAME)
+    # regardless of how the query is written; an explicit alias forces a
+    # fixed dict key either way. Same fix already applied in
+    # app/modules/storage/checks.py after a real production incident.
     cur.execute(
         """
-        SELECT column_name, column_type, is_nullable, column_default,
-               collation_name, extra
+        SELECT column_name AS column_name, column_type AS column_type,
+               is_nullable AS is_nullable, column_default AS column_default,
+               collation_name AS collation_name, extra AS extra
         FROM information_schema.columns
         WHERE table_schema=%s AND table_name=%s
         ORDER BY ordinal_position
@@ -114,8 +120,10 @@ def extract_constraints(cur, db, table, indexes):
 
     cur.execute(
         """
-        SELECT k.constraint_name, k.column_name, k.referenced_table_name,
-               k.referenced_column_name, r.delete_rule, r.update_rule
+        SELECT k.constraint_name AS constraint_name, k.column_name AS column_name,
+               k.referenced_table_name AS referenced_table_name,
+               k.referenced_column_name AS referenced_column_name,
+               r.delete_rule AS delete_rule, r.update_rule AS update_rule
         FROM information_schema.key_column_usage k
         JOIN information_schema.referential_constraints r
           ON r.constraint_name = k.constraint_name AND r.constraint_schema = k.constraint_schema
@@ -160,7 +168,8 @@ def extract_table(cur, db, table_row):
 def extract_database(cur, db):
     cur.execute(
         """
-        SELECT t.table_name, t.engine, t.table_collation, t.auto_increment,
+        SELECT t.table_name AS table_name, t.engine AS engine,
+               t.table_collation AS table_collation, t.auto_increment AS auto_increment,
                ccsa.character_set_name AS charset
         FROM information_schema.tables t
         LEFT JOIN information_schema.collation_character_set_applicability ccsa
