@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "engine": "mysql",
+  "site": "Mumbai",
+  "generated_at": "2026-07-24T03:00:00+00:00",
+  "server_version": "8.0.36",
+  "generator": {"host": "db1.mumbai.internal", "duration_ms": 711},
+  "databases": {
+    "shop": {
+      "tables": {
+        "orders": {
+          "engine": "InnoDB",
+          "charset": "utf8mb4",
+          "collation": "utf8mb4_unicode_ci",
+          "auto_increment": 88104,
+          "columns": [
+            {"name": "id", "type": "int(11)", "nullable": false, "default": null, "collation": null, "auto_increment": true},
+            {"name": "customer_id", "type": "int(11)", "nullable": false, "default": null, "collation": null, "auto_increment": false},
+            {"name": "status", "type": "varchar(32)", "nullable": false, "default": "pending", "collation": "utf8mb4_unicode_ci", "auto_increment": false},
+            {"name": "total_amount", "type": "decimal(10,2)", "nullable": false, "default": "0.00", "collation": null, "auto_increment": false},
+            {"name": "created_at", "type": "datetime", "nullable": false, "default": "CURRENT_TIMESTAMP", "collation": null, "auto_increment": false}
+          ],
+          "indexes": [
+            {"name": "PRIMARY", "columns": ["id"], "order": ["ASC"], "unique": true, "type": "BTREE"},
+            {"name": "idx_customer_id", "columns": ["customer_id"], "order": ["ASC"], "unique": false, "type": "BTREE"}
+          ],
+          "constraints": {
+            "primary_key": {"name": "PRIMARY", "columns": ["id"]},
+            "foreign_keys": [
+              {"name": "fk_orders_customer", "columns": ["customer_id"], "ref_table": "customers", "ref_columns": ["id"], "on_delete": "RESTRICT", "on_update": "RESTRICT"}
+            ],
+            "unique": []
+          }
+        },
+        "customers": {
+          "engine": "InnoDB",
+          "charset": "utf8mb4",
+          "collation": "utf8mb4_unicode_ci",
+          "auto_increment": 31006,
+          "columns": [
+            {"name": "id", "type": "int(11)", "nullable": false, "default": null, "collation": null, "auto_increment": true},
+            {"name": "email", "type": "varchar(255)", "nullable": false, "default": null, "collation": "utf8mb4_unicode_ci", "auto_increment": false},
+            {"name": "name", "type": "varchar(255)", "nullable": true, "default": null, "collation": "utf8mb4_unicode_ci", "auto_increment": false},
+            {"name": "phone", "type": "varchar(20)", "nullable": true, "default": null, "collation": "utf8mb4_unicode_ci", "auto_increment": false}
+          ],
+          "indexes": [
+            {"name": "PRIMARY", "columns": ["id"], "order": ["ASC"], "unique": true, "type": "BTREE"},
+            {"name": "idx_email", "columns": ["email"], "order": ["ASC"], "unique": true, "type": "BTREE"}
+          ],
+          "constraints": {
+            "primary_key": {"name": "PRIMARY", "columns": ["id"]},
+            "foreign_keys": [],
+            "unique": [{"name": "idx_email", "columns": ["email"]}]
+          }
+        }
+      }
+    }
+  }
+}

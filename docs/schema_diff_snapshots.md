@@ -1,0 +1,279 @@
+# Schema Diff — snapshot format & generation
+
+Schema Diff never connects to a customer database directly. Everything it
+compares comes from a JSON **snapshot** file, generated *on or near* each
+environment by a small standalone script (`scripts/schema_diff/extract_*.py`)
+and dropped into a shared snapshot directory the Flask app reads from.
+
+Snapshots are scoped by **Project** — the same `Project` every other module
+in this tool already uses (`app/models/project.py`, managed under the
+Projects page). Schema Diff does not maintain its own project list or
+config: the Project must already exist in the Projects module before its
+snapshots can be placed/found, and Schema Diff's Setup page simply lets you
+pick one of the existing Projects, then an engine, then an environment
+within that Project.
+
+```
+snapshots/
+    <project.name>/
+        Delhi/
+            mysql.json
+            mongo.json
+            postgres.json
+        Mumbai/
+            mysql.json
+            mongo.json
+            postgres.json
+```
+
+- One directory per **Project** (`Project.name`, exactly as it appears in
+  the Projects page) — this is the first level, so two different projects
+  can each have an environment named e.g. "prod" without colliding.
+- Within a project's directory, one subdirectory per **environment** (a
+  site/location/tier — the name is whatever you call it, it's just a
+  folder name, unrelated to any table).
+- One JSON file per **engine** (`mysql.json` / `mongo.json` /
+  `postgres.json`) — an environment only needs the files for the engines it
+  actually runs.
+- The root directory is configurable via the `SNAPSHOT_STORE_PATH`
+  environment variable (default: `<repo>/snapshots`), same convention as
+  `LOG_STORE_PATH` for the Log Insight Manually module. The `<project.name>`
+  and `<environment>` levels underneath it are not separately configurable —
+  they come directly from the Project you picked and the folder names you
+  create.
+
+## Why a snapshot, not a live connection
+
+Environments being compared are isolated customer environments — the tool
+that generates a snapshot runs *at* the environment (or wherever has
+network access to it), with that environment's own credentials, and
+produces a small, portable JSON file. Getting that file into the shared
+`snapshots/<project.name>/<environment>/` directory (scp, a shared mount,
+rsync, whatever fits your network) is a separate, deliberate step — the
+Flask app itself only ever reads files that are already there.
+
+## Versioning a snapshot
+
+Each file is one point-in-time snapshot. To keep history instead of
+overwriting, name it with a timestamp and let the loader pick the latest:
+
+```
+snapshots/Tata_Servetel/Delhi/mysql.json                    # always the newest (symlink or plain overwrite)
+snapshots/Tata_Servetel/Delhi/mysql.2026-07-24T030000Z.json # optional dated copies for history
+```
+
+The loader (`app/modules/schema_diff/loader.py`) resolves "Latest" by
+picking the most recently modified file matching `{engine}*.json` in a
+project+environment's directory. The Page 1 "Snapshot Version" selector
+currently only offers "Latest" — dated snapshots are read but not yet
+individually selectable (see the module's routes.py docstring for what's
+implemented vs. planned).
+
+## Common envelope (all three engines)
+
+```json
+{
+  "schema_version": "1.0",
+  "engine": "mysql | mongodb | postgresql",
+  "site": "Delhi",
+  "generated_at": "2026-07-24T03:00:00Z",
+  "server_version": "8.0.39",
+  "generator": {"host": "db1.delhi.internal", "duration_ms": 842},
+  ... engine-specific body, see below ...
+}
+```
+
+`schema_version` lets the loader/parsers evolve without breaking older
+snapshots — bump it if you change the shape below.
+
+## MySQL / MariaDB — `mysql.json`
+
+```json
+{
+  "schema_version": "1.0",
+  "engine": "mysql",
+  "site": "Delhi",
+  "generated_at": "2026-07-24T03:00:00Z",
+  "server_version": "8.0.39",
+  "databases": {
+    "shop": {
+      "tables": {
+        "orders": {
+          "engine": "InnoDB",
+          "charset": "utf8mb4",
+          "collation": "utf8mb4_unicode_ci",
+          "auto_increment": 105233,
+          "columns": [
+            {"name": "id", "type": "int(11)", "nullable": false, "default": null,
+             "collation": null, "auto_increment": true},
+            {"name": "email", "type": "varchar(255)", "nullable": true, "default": null,
+             "collation": "utf8mb4_unicode_ci", "auto_increment": false}
+          ],
+          "indexes": [
+            {"name": "PRIMARY", "columns": ["id"], "order": ["ASC"], "unique": true, "type": "BTREE"},
+            {"name": "idx_email", "columns": ["email"], "order": ["ASC"], "unique": true, "type": "BTREE"}
+          ],
+          "constraints": {
+            "primary_key": {"name": "PRIMARY", "columns": ["id"]},
+            "foreign_keys": [
+              {"name": "fk_orders_customer", "columns": ["customer_id"],
+               "ref_table": "customers", "ref_columns": ["id"],
+               "on_delete": "CASCADE", "on_update": "RESTRICT"}
+            ],
+            "unique": [{"name": "idx_email", "columns": ["email"]}]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+**Captured but ignorable at comparison time** (see Comparison Options on
+Page 1 — all default ON, i.e. ignored by default): `engine`, `charset`,
+`collation`, `auto_increment` (the table's current counter — the
+per-column `auto_increment` boolean flag is structural and always
+compared; the *value* is not). Never captured at all: row counts, table
+statistics (`information_schema.tables` cardinality etc.), or anything
+else that isn't schema structure.
+
+## MongoDB — `mongo.json`
+
+Deliberately narrow — **collections and indexes only**. Document schema is
+never inferred or sampled (Mongo has no fixed schema to diff, and sampling
+documents from a customer's live data is out of scope for a schema tool).
+
+```json
+{
+  "schema_version": "1.0",
+  "engine": "mongodb",
+  "site": "Delhi",
+  "generated_at": "2026-07-24T03:00:00Z",
+  "server_version": "7.0.5",
+  "databases": {
+    "shop": {
+      "collections": {
+        "orders": {
+          "type": "collection",
+          "indexes": [
+            {"name": "_id_", "keys": [["_id", 1]], "unique": true, "sparse": false, "ttl_seconds": null},
+            {"name": "email_1", "keys": [["email", 1]], "unique": true, "sparse": false, "ttl_seconds": null},
+            {"name": "createdAt_1", "keys": [["createdAt", 1]], "unique": false, "sparse": false, "ttl_seconds": 86400}
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+## PostgreSQL — `postgres.json`
+
+The largest surface — schemas, tables (including partitioned tables),
+columns, indexes, constraints, views, materialized views, sequences,
+triggers, functions/procedures, and (optionally) extensions.
+
+```json
+{
+  "schema_version": "1.0",
+  "engine": "postgresql",
+  "site": "Delhi",
+  "generated_at": "2026-07-24T03:00:00Z",
+  "server_version": "16.2",
+  "schemas": {
+    "public": {
+      "tables": {
+        "orders": {
+          "is_partitioned": false,
+          "partition_strategy": null,
+          "partition_key": null,
+          "columns": [
+            {"name": "id", "data_type": "integer", "nullable": false,
+             "default": "nextval('orders_id_seq'::regclass)",
+             "identity": null, "collation": null},
+            {"name": "email", "data_type": "character varying(255)", "nullable": true,
+             "default": null, "identity": null, "collation": "en_US.utf8"}
+          ],
+          "indexes": [
+            {"name": "orders_pkey", "columns": ["id"], "included_columns": [],
+             "method": "btree", "unique": true, "predicate": null}
+          ],
+          "constraints": {
+            "primary_key": {"name": "orders_pkey", "columns": ["id"]},
+            "foreign_keys": [], "unique": [], "check": [], "exclusion": []
+          }
+        }
+      },
+      "views": {
+        "active_orders": {"definition": "SELECT * FROM orders WHERE ...", "dependencies": ["public.orders"]}
+      },
+      "materialized_views": {},
+      "sequences": {
+        "orders_id_seq": {"start_value": 1, "increment": 1, "min_value": 1,
+                           "max_value": 9223372036854775807, "cache_size": 1, "cycle": false}
+      },
+      "triggers": {},
+      "functions": {
+        "calc_total(integer)": {"arguments": ["integer"], "return_type": "numeric",
+                                 "language": "plpgsql", "definition": "...",
+                                 "definition_hash": "sha256:…"}
+      },
+      "procedures": {}
+    }
+  },
+  "extensions": {"pgcrypto": {"version": "1.3"}}
+}
+```
+
+**Captured but ignorable**: storage/tablespace metadata, ownership. **Never
+captured**: `reltuples`/`relpages`, VACUUM/ANALYZE timestamps, current
+sequence *values* (only the sequence *definition* — start/increment/min/
+max/cache/cycle — is captured; `nextval()` position is data, not schema).
+Functions/procedures store both the full `definition` (for the Page 3
+side-by-side view) and a `definition_hash` (sha256 of the normalized body)
+used for fast equality checks in the comparison engine.
+
+## Generating snapshots — cron / systemd
+
+Each extraction script (`scripts/schema_diff/extract_mysql.py`,
+`extract_mongo.py`, `extract_postgres.py`) is standalone — it only needs
+that engine's driver (already in `requirements.txt`) and DB credentials
+via environment variables or CLI flags; it does **not** import anything
+from the Flask app, and has no idea what a "Project" is — that's a
+Schema-Diff/Flask-app concept, not an extraction-script one.
+
+The scripts still only take `--site` (the environment name) and
+`--out-dir`; point `--out-dir` at the **project's own subdirectory** so the
+result lands where the app expects it
+(`SNAPSHOT_STORE_PATH/<project.name>/<environment>/<engine>.json`). The
+project name must exactly match an existing Project's name in the Projects
+page.
+
+```bash
+# One-off, writes snapshots/Tata_Servetel/Delhi/mysql.json
+python3 scripts/schema_diff/extract_mysql.py \
+    --site Delhi --host db1.delhi.internal --user snapshot_ro --password '...' \
+    --out-dir /path/to/snapshots/Tata_Servetel
+
+# Nightly via cron (03:00, staggered from the app's own 03:00/03:15 cleanup jobs)
+30 3 * * * /usr/bin/python3 /opt/dba-tool/scripts/schema_diff/extract_mysql.py \
+    --site Delhi --host db1.delhi.internal --user snapshot_ro \
+    --password-file /etc/dba-tool/delhi-mysql.pass --out-dir /mnt/shared/snapshots/Tata_Servetel >> /var/log/schema_diff_extract.log 2>&1
+```
+
+A systemd timer works the same way — a oneshot service running the script
+with a `.timer` unit instead of cron; use whichever your site standardizes
+on. The credentials the script uses should be **read-only** (`SELECT` on
+`information_schema`/`pg_catalog`, or Mongo's built-in read-only role) —
+the script never writes to the database being snapshotted.
+
+## Configuring the snapshot directory
+
+```bash
+# .env
+SNAPSHOT_STORE_PATH=/mnt/shared/snapshots   # default: <repo>/snapshots
+```
+
+If the directory (or a site/engine file within it) is missing, the Setup
+page shows it as unavailable rather than erroring — same "never crash on
+missing data" contract as the rest of this tool's check pattern.
