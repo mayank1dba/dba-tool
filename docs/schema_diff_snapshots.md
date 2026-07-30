@@ -201,6 +201,36 @@ What happens:
   never writes a partial/corrupt file (writes to a temp file first, then
   atomically renames it into place).
 
+#### Running it: localhost vs. remote
+
+The script only needs network access to `connection.host` in the config —
+it doesn't matter where it actually runs. Pick whichever is reachable:
+
+**On this app's own machine** (localhost), if it can reach the target
+database directly:
+
+```bash
+cd /home/dba_tool
+python3 scripts/schema_diff/extract_mysql.py --config /path/to/tata-production-main-mysql.json
+```
+
+**From a remote machine** (a jump host, the customer's own server, your
+laptop) that has network access to the target but not to this app —
+copy the config there first, then run it:
+
+```bash
+scp /path/to/tata-production-main-mysql.json user@jumphost:/tmp/
+ssh user@jumphost "cd /path/to/dba-tool && python3 scripts/schema_diff/extract_mysql.py --config /tmp/tata-production-main-mysql.json"
+```
+
+Either way the script writes into `out_dir` from *its own* filesystem —
+if that run happens somewhere other than this app's machine, copy the
+resulting `<out_dir>/<environment>/<engine>.json` back into this app's
+`snapshots/` directory afterward (scp, rsync, a shared mount — whatever
+fits your network) so Schema Diff can read it. Running it directly on
+this app's machine (when reachable) skips that copy-back step entirely,
+since `out_dir` already points straight at `snapshots/<project>/`.
+
 ### Step 5 — Repeat for every project and every Service
 
 Repeat Steps 2–4 for:
