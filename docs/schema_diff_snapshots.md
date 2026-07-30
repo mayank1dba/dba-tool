@@ -82,24 +82,71 @@ dropdown auto-selects: an environment literally named `Production`
 otherwise whichever environment has the most recent extraction of it. You
 can always override it per project before running.
 
-## Quick start — from zero to a comparison
+## Step-by-step — from zero to a comparison result
 
-1. **Create the Service(s) you need**, if they don't exist yet, in
-   **Service Management** (`/service-management/`) — name, engine,
-   description, display order. One Service per distinct instance/cluster
-   (not per database). Admin role required.
-2. **Tag a Server with that Service**: open the Servers module
-   (`/servers/`), create or edit the `Server` row for that
-   project+environment+instance, pick the Service from the new "Schema
-   Diff Service" dropdown on the form (must match the Server's own
-   Database engine), Save. This is the *only* configuration step — no
-   database names to enter.
-3. **Download the extraction config** — once saved, the Server's edit
-   page shows a "Download extraction config" button (DBA role or above,
-   since it includes the Server's real decrypted password — reusing the
-   exact same credential already stored for monitoring is safe here
-   *because* a Service now represents the same scope as a Server, the
-   whole instance, not a narrower one). Produces:
+### Step 1 — Create the Service(s) you need
+
+A Service is a *category* of instance that recurs across projects (e.g.
+"Main MySQL", "Session DB", "Lead MongoDB", "Voice Bot") — you create each
+one **once**, not once per project.
+
+1. Go to **Service Management** (`/service-management/`).
+2. Click **Add service** (top right — only visible to Admin role).
+3. Fill in:
+   - **Service name** — e.g. `Main MySQL`. Must be unique for that engine
+     (you *can* reuse the same name across different engines, e.g. a
+     MySQL "Main" and a MongoDB "Main" are two different Services).
+   - **Database engine** — MySQL, MariaDB, MongoDB, or PostgreSQL. Cannot
+     be changed after creation (create a new Service instead if you got
+     it wrong).
+   - **Description** (optional) — a human-readable note, shown as a
+     tooltip on the Schema Diff Setup page's service buttons.
+   - **Display order** — lower numbers appear first everywhere this
+     Service is listed.
+   - **Active** — unchecked services disappear from every Service picker
+     (Schema Diff, Servers form) without deleting them; use this to
+     retire a Service without losing its history.
+4. Click **Create service**. Repeat for every instance-type you need
+   (you'll typically do this once per engine per customer-agnostic
+   category, not per customer).
+
+### Step 2 — Tag each project's Server with the right Service
+
+This is the *only* place you tell the system "here's where this Service's
+data actually lives for this project" — no database names, no per-database
+mapping.
+
+1. Go to **Servers** (`/servers/`).
+2. Either click **New Server** for a brand-new connection, or open an
+   existing Server's **Edit** if you already track this instance for
+   monitoring (Health/Replication/etc.) and just want to reuse the same
+   connection for Schema Diff too.
+3. Fill in the normal Server fields — Project, Environment, Database
+   engine, Role, hostname/IP, port, username, password — exactly as you
+   would for any monitored server.
+4. Scroll to the **Schema Diff Service** section (just below PMM
+   integration) and pick the Service from the dropdown — it must match
+   this Server's own Database engine, or saving will be rejected with a
+   clear error.
+5. Click **Save**.
+6. Repeat for every project you want in the comparison, and for every
+   environment of each project you want available (e.g. Tata's
+   Production **and** DR instances, if you'll ever compare against DR).
+
+> If two Services live on genuinely different servers within the same
+> project+environment (e.g. Tata's "Main MySQL" and "Session DB" are
+> separate instances), that's two separate `Server` rows, each tagged
+> with its own Service — exactly like tracking two physical servers for
+> monitoring already works.
+
+### Step 3 — Download the extraction config
+
+1. Re-open the Server you just tagged (**Servers → Edit**).
+2. Since it now has a Service tagged, a **Download extraction config**
+   button appears (visible to DBA role and above — it embeds a real,
+   decrypted password, so it's gated one level above plain viewing).
+3. Click it — your browser downloads a small JSON file, e.g.
+   `Tata-Production-Main_MySQL.json`:
 
    ```json
    {
@@ -114,30 +161,110 @@ can always override it per project before running.
      "out_dir": "snapshots/Tata"
    }
    ```
-4. **Run the extraction script for your engine**, pointing `--config` at
-   that file:
+4. Move this file to wherever you'll actually run the extraction from —
+   it needs network access to `connection.host`, not to this app. That
+   can be the same machine this app runs on, a jump host, the customer's
+   own server, a CI/CD runner, or a scheduled task — see "Generating
+   snapshots on a schedule" below for automating this step.
+5. (Optional) Edit `connection.password` to `""` and set
+   `connection.password_file` to a path instead, if you'd rather not keep
+   a plaintext password inside the downloaded file long-term.
 
-   ```bash
-   python3 scripts/schema_diff/extract_mysql.py --config tata-production-main-mysql.json
-   python3 scripts/schema_diff/extract_mongo.py --config tata-production-main-mongo.json
-   python3 scripts/schema_diff/extract_postgres.py --config tata-production-voicebot-postgres.json
-   ```
+### Step 4 — Run the extraction script
 
-   Each script is standalone — no Flask/SQLAlchemy import, runs anywhere
-   with network access to the target (the site itself, a jump host, a
-   customer server, CI/CD, a scheduled task, cron — anywhere Python +
-   that engine's driver exist). It auto-discovers **every** application
-   database on the instance (excluding system schemas) — nothing to name
-   up front — and writes/**merges** its Service's entry into
-   `<out_dir>/<environment>/<engine>.json`, leaving any *other* Service
-   already extracted into that same file untouched. Prints the database
-   count and duration on success; always exits non-zero with a message on
-   `stderr` on failure.
-5. **Repeat steps 2–4 for every other project** you want to compare, and
-   for every other Service.
-6. **Open Schema Diff** (`/schema-diff/`) — pick the Engine, pick the
-   Service, check 2+ projects (each auto-defaults to "Production" if
-   present), Run.
+Pick the script matching this Service's engine and point `--config` at
+the file from Step 3:
+
+```bash
+python3 scripts/schema_diff/extract_mysql.py --config Tata-Production-Main_MySQL.json
+python3 scripts/schema_diff/extract_mongo.py --config Tata-Production-Main_Mongo.json
+python3 scripts/schema_diff/extract_postgres.py --config Tata-Production-Voice_Bot.json
+```
+
+What happens:
+
+- Each script is completely standalone (no Flask/SQLAlchemy import) — it
+  only needs Python and that engine's driver (`pymysql`/`pymongo`/
+  `psycopg2-binary`, all already in `requirements.txt`).
+- It connects using `connection` and **auto-discovers every application
+  database** on that instance by itself (`SHOW DATABASES` for MySQL,
+  `list_database_names()` for Mongo, the `pg_database` catalog for
+  Postgres) — system databases/schemas are always excluded, and there is
+  nothing for you to name individually.
+- It writes (or **merges into**) `<out_dir>/<environment>/<engine>.json`
+  — if another Service was already extracted into that same file, this
+  run only replaces *its own* entry, leaving the other Service's data
+  untouched.
+- On success it prints something like:
+  `Wrote snapshots/Tata/Production/mysql.json — service 'Main MySQL': 5 database(s), 2352ms`
+- On failure it prints a message to `stderr` and exits non-zero — it
+  never writes a partial/corrupt file (writes to a temp file first, then
+  atomically renames it into place).
+
+### Step 5 — Repeat for every project and every Service
+
+Repeat Steps 2–4 for:
+- Every other **project** you want in the comparison (each with its own
+  real connection details — that's the whole point).
+- Every other **Service** you want to be able to compare (e.g. also set
+  up "Session DB" the same way, independently of "Main MySQL").
+- Every other **environment** of a project you might want to compare
+  against later (e.g. also extract Tata's DR instance).
+
+### Step 6 — Run a comparison in Schema Diff
+
+Open **Schema Diff** (`/schema-diff/`) — the Setup page has 5 steps, left
+to right:
+
+1. **① Engine** — click MySQL / MongoDB / PostgreSQL.
+2. **② Service** — the button list loads automatically once you've
+   picked an engine; click the Service you extracted (e.g. "Main
+   MySQL"). If nothing appears, no active Service exists for that engine
+   yet — go back to Step 1 above.
+3. **③ Projects** — check 2 or more. Each checked project reveals its own
+   **Environment** dropdown next to it, auto-populated from what's
+   actually been extracted for that project+Service, defaulting to
+   "Production" if present (else whatever was extracted most recently).
+   A project showing "No mysql snapshot" here hasn't had Steps 2–4 done
+   for it yet.
+4. **④ Baseline** — pick which checked project is the reference for
+   comparison. If you skip this, the first project you checked is used
+   automatically, and the Summary page's title always states clearly
+   which project ended up as the baseline either way.
+5. **⑤ Options and run** — an optional object-name search filter, the
+   "ignore cosmetic differences" checkboxes (engine/charset/collation/
+   storage params/tablespace/auto-increment — all ON by default), and the
+   **Run comparison** button (stays disabled until steps ①–④ are
+   satisfied).
+
+A **Snapshot status** panel below the setup cards shows the freshness
+(age in hours/days, colour-coded: green ≤24h, amber ≤7d, red older) of
+each selected project+environment's data for the chosen Service, so you
+can see at a glance if you're about to compare stale data.
+
+### Step 7 — Read the results
+
+Clicking **Run comparison** takes you to the **Summary** page:
+
+- Header states the Engine, Service, and which project is the Baseline
+  vs. which projects it's being compared against.
+- Summary cards: Projects Compared, Objects Compared, Matching Objects,
+  Objects with Differences, Missing Objects, Snapshot Freshness (oldest
+  snapshot involved).
+- A per-project **Snapshot status** list (same freshness info as Setup,
+  plus how many databases were found for each project).
+- The **object grid** — one row per table/collection/view/etc., with a
+  search box, a status filter (Differences/Missing/Match), a sort
+  dropdown, and pagination. Columns: Object name (`database.table`, or
+  `database.schema.table` for Postgres), Type, Baseline status (✓/✗),
+  Project status matrix (✓/✗ per project), Differences (hard/soft
+  counts).
+- Click any row → **Detail** page: a field-by-field matrix, one column
+  per project (baseline labeled), colour-coded 🔴 hard / 🟠 soft / ⚪
+  match, grouped by section (table/columns/indexes/constraints/etc).
+- **Export CSV** / **Export JSON** buttons on the Summary page download
+  the full result — CSV is a flat one-row-per-object summary; JSON is the
+  complete result including every field-level detail row already computed.
 
 ### Future configuration sources
 
