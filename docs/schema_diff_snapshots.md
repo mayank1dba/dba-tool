@@ -34,23 +34,32 @@ per-database mapping step.
   the same file can come from entirely different servers), and a
   `"databases"` dict of every application database discovered on that
   instance.
-- **Comparison**: pick an Engine → pick a Service (options come from the
-  Service catalog) → pick 2+ Projects, each with its own Environment →
+- **Comparison**: pick 2+ Projects → pick an Engine → pick a Service
+  (options come from the Service catalog) → for **each** selected
+  project, pick its Environment and then **explicitly pick which one
+  database** (from that project's Service snapshot) participates —
   optionally pick a Baseline (defaults to the first selected project if
-  omitted, always shown clearly in the result) → run. The comparison
-  includes **every database** the Service's snapshot contains for each
-  project — a database present in one project's instance but missing from
-  another's is reported exactly like a missing table would be, since
-  that's a real, meaningful difference (e.g. Tata's "Main MySQL" instance
-  having a `kamailio` database that another project's doesn't).
+  omitted, always shown clearly in the result) → run. **Database names
+  are never assumed to match across projects.** Different projects
+  routinely use completely different physical database names for what is
+  conceptually the "same" application database (e.g. Tata's `t1_DB` vs
+  Info's `t3_DB` vs Ace UK's `t6_DB` might all be the same logical
+  billing application) — the extraction snapshot still discovers *every*
+  database on the instance (nothing is filtered out at extraction time),
+  but the comparison itself only ever looks at the one database each
+  project's user explicitly chose. Within that chosen database, every
+  table/column/index/etc. is compared normally.
 
-This module has gone through two prior revisions before landing here — an
-earlier one scoped a Service to exactly *one* hand-mapped database per
-project (deliberately hiding physical database names from comparison); this
-one restores full multi-database comparison, scoped by Service *instance*
-rather than by "the whole server" or "one mapped database", so an
-instance's databases are compared as a set and a missing one is a real,
-surfaced signal.
+This module has gone through three prior revisions before landing here.
+Two earlier ones: scoped a Service to exactly *one* hand-mapped database
+per project (hiding physical names entirely), then scoped a Service to a
+whole instance with *every* database auto-compared and aligned by
+matching name across projects. That second approach broke the moment two
+projects used different physical names for the same logical database —
+this revision keeps the auto-discovery (nothing to hand-map at extraction
+time) but removes any name-based alignment: the user's explicit
+per-project database choice is the only thing that decides what's
+compared against what.
 
 ## Directory structure — unchanged across those revisions
 
@@ -256,7 +265,15 @@ to right:
    actually been extracted for that project+Service, defaulting to
    "Production" if present (else whatever was extracted most recently).
    A project showing "No mysql snapshot" here hasn't had Steps 2–4 done
-   for it yet.
+   for it yet. As soon as an Environment is chosen (or its default
+   applies), a second **Database** dropdown appears next to it, listing
+   every database that project's Service snapshot actually discovered —
+   pick whichever one represents the application you want to compare for
+   *this* project. **These dropdowns are completely independent per
+   project** — nothing requires (or even suggests) that the names match
+   across projects; if Tata's dropdown shows `t1_DB` and Info's shows
+   `t3_DB`, picking one from each compares them against each other
+   directly, with no assumption they're "the same" beyond your choice.
 4. **④ Baseline** — pick which checked project is the reference for
    comparison. If you skip this, the first project you checked is used
    automatically, and the Summary page's title always states clearly
@@ -264,31 +281,36 @@ to right:
 5. **⑤ Options and run** — an optional object-name search filter, the
    "ignore cosmetic differences" checkboxes (engine/charset/collation/
    storage params/tablespace/auto-increment — all ON by default), and the
-   **Run comparison** button (stays disabled until steps ①–④ are
-   satisfied).
+   **Run comparison** button (stays disabled until every checked project
+   has an Environment *and* a Database chosen, and a Baseline is set).
 
 A **Snapshot status** panel below the setup cards shows the freshness
 (age in hours/days, colour-coded: green ≤24h, amber ≤7d, red older) of
-each selected project+environment's data for the chosen Service, so you
-can see at a glance if you're about to compare stale data.
+each selected project+environment's data for the chosen Service, plus the
+database each project has picked so far, so you can see at a glance both
+staleness and exactly what's about to be compared.
 
 ### Step 7 — Read the results
 
 Clicking **Run comparison** takes you to the **Summary** page:
 
-- Header states the Engine, Service, and which project is the Baseline
-  vs. which projects it's being compared against.
+- Header states the Engine, Service, and which project+database is the
+  Baseline vs. which project+database(s) it's being compared against
+  (e.g. "Baseline: Tata (Production → t1_DB) vs Info (Production →
+  t3_DB)").
 - Summary cards: Projects Compared, Objects Compared, Matching Objects,
   Objects with Differences, Missing Objects, Snapshot Freshness (oldest
   snapshot involved).
 - A per-project **Snapshot status** list (same freshness info as Setup,
-  plus how many databases were found for each project).
-- The **object grid** — one row per table/collection/view/etc., with a
-  search box, a status filter (Differences/Missing/Match), a sort
-  dropdown, and pagination. Columns: Object name (`database.table`, or
-  `database.schema.table` for Postgres), Type, Baseline status (✓/✗),
-  Project status matrix (✓/✗ per project), Differences (hard/soft
-  counts).
+  plus which database was actually compared for each project).
+- The **object grid** — one row per table/collection/view/etc. **within
+  the chosen database** (object names are no longer prefixed by a
+  database name, since exactly one is in scope per project already — for
+  Postgres, still `schema.table`, since a chosen database can have
+  multiple internal Postgres schemas), with a search box, a status
+  filter (Differences/Missing/Match), a sort dropdown, and pagination.
+  Columns: Object name, Type, Baseline status (✓/✗), Project status
+  matrix (✓/✗ per project), Differences (hard/soft counts).
 - Click any row → **Detail** page: a field-by-field matrix, one column
   per project (baseline labeled), colour-coded 🔴 hard / 🟠 soft / ⚪
   match, grouped by section (table/columns/indexes/constraints/etc).
@@ -489,14 +511,18 @@ current sequence *values*. Functions/procedures store both the full
 
 ## Comparison keys
 
-- MySQL / MongoDB: `<database_name>.<object_name>`.
-- PostgreSQL: `<database_name>.<schema_name>.<object_name>` (extensions:
-  `<database_name>.extensions.<name>`).
+- MySQL / MongoDB: `<object_name>` — exactly one database is in scope per
+  project already (the user's explicit choice), so no prefix is needed.
+- PostgreSQL: `<schema_name>.<object_name>` (extensions:
+  `extensions.<name>`) — the chosen database can still contain multiple
+  internal Postgres schemas (e.g. `public`, `reports`); that's real
+  structural detail worth preserving, unlike the outer database name.
 
-The physical database name **is** part of the key here — deliberately, so
-a database's presence/absence across projects is itself a comparable,
-surfaced signal (see the Hierarchy section above for why this differs
-from an earlier revision of this module).
+The physical database name plays **no role** in the comparison key —
+deliberately, since it's already resolved (by the user's explicit
+per-project choice) before this module ever sees the data; see the
+Hierarchy section above for why an earlier revision did the opposite and
+why that broke down.
 
 ## Generating snapshots on a schedule — cron / systemd
 

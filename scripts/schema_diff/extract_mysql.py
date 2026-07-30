@@ -64,11 +64,30 @@ def load_config_from_file(path: str) -> dict:
         return json.load(f)
 
 
+def resolve_out_dir(out_dir: str) -> str:
+    """
+    A relative out_dir is resolved against this script's own repository
+    root (two directories up from scripts/schema_diff/) — NEVER the
+    process's current working directory. Running
+    `python3 extract_mysql.py --config ...` from any directory must
+    write to the same place; an out_dir that's relative to "wherever you
+    happened to invoke this from" is exactly the bug this fixes. Absolute
+    paths are used as-is (still fully supported — nothing here is
+    hardcoded, just anchored to a stable reference point instead of an
+    unstable one).
+    """
+    if os.path.isabs(out_dir):
+        return out_dir
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    return os.path.join(repo_root, out_dir)
+
+
 def load_config(args) -> dict:
     """The one seam to a configuration source — see module docstring."""
     config = load_config_from_file(args.config)
     if args.out_dir:
         config["out_dir"] = args.out_dir
+    config["out_dir"] = resolve_out_dir(config["out_dir"])
     return config
 
 

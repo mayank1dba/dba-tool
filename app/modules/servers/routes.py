@@ -27,6 +27,7 @@ from app.extensions import db
 from app.models.project import Project
 from app.models.server import DatabaseType, Environment, Server, ServerRole
 from app.models.service import Service
+from app.modules.schema_diff.loader import project_dir
 from app.models.tool_user import ToolRole
 
 logger = logging.getLogger(__name__)
@@ -263,7 +264,10 @@ def export_schema_diff_config(server_id: int):
             "password_file": None,
             "connect_timeout": 10,
         },
-        "out_dir": f"snapshots/{server.project.name}",
+        # Always absolute — this app knows its own SNAPSHOT_STORE_PATH, so
+        # there's no reason to emit a relative path that would depend on
+        # whatever directory the extractor happens to be run from.
+        "out_dir": str(project_dir(server.project.name)),
         "options": {},
     }
     resp = Response(json.dumps(config, indent=2), mimetype="application/json")

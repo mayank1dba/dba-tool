@@ -1,20 +1,24 @@
 """
-Schema Diff — engine-specific schema comparison of ONE Service (a whole
-database instance/cluster, auto-discovered — see app/models/service.py)
-across N projects (2..N), each contributing one snapshot at a
-per-project-chosen environment, reading only pre-generated JSON snapshots
-(see loader.py and docs/schema_diff_snapshots.md). Never connects to a
-customer database.
+Schema Diff — engine-specific schema comparison of ONE user-selected
+database per project, within ONE Service (a whole database
+instance/cluster, auto-discovered — see app/models/service.py), across N
+projects (2..N), each contributing one snapshot at a per-project-chosen
+environment, reading only pre-generated JSON snapshots (see loader.py and
+docs/schema_diff_snapshots.md). Never connects to a customer database.
 
-Comparison hierarchy is: Database Engine -> Service -> Projects ->
-Environment -> Schema. A Service can host many application databases —
-the comparison includes ALL of them, so a database present in one
-project's instance but missing from another's shows up as "missing",
-exactly like a missing table would. This module never consults
-Service/Server connection metadata at compare time — it only ever reads
-already-generated snapshot files, whose "services" list already carries
-each service's discovered databases and their schemas together (see
-docs/schema_diff_snapshots.md for the exact shape).
+Comparison hierarchy is: Projects -> Database Engine -> Service ->
+[per-project Environment + Database] -> Schema. A Service's snapshot can
+contain MANY auto-discovered databases (nothing is discarded at
+extraction time), but the comparison itself is always scoped to exactly
+ONE database per project, explicitly chosen by the user on the Setup
+page — never assumed by matching database names across projects.
+Different projects routinely use completely different physical database
+names for what is conceptually the "same" application database (e.g.
+Tata's `t1_DB` vs Info's `t3_DB`), so there is no reliable way to align
+databases across projects by name; the user's explicit per-project choice
+is the only correct signal. This module never consults Service/Server
+connection metadata at compare time — it only ever reads
+already-generated snapshot files.
 
 Project-scoped: the Project list always comes from the existing Project
 model (app/models/project.py) — the same table every other module uses —
@@ -41,6 +45,7 @@ Routes:
   GET  /schema-diff/                                       - Setup page (Page 1)
   GET  /schema-diff/api/services                            - active services for one engine
   GET  /schema-diff/api/environments                         - environments + default, for one project+engine+service
+  GET  /schema-diff/api/databases                            - database names for one project+engine+service+environment
   POST /schema-diff/api/compare                               - run an N-way comparison, returns {result_id}
   GET  /schema-diff/api/results/<result_id>                    - full comparison result (Page 2)
   GET  /schema-diff/api/results/<result_id>/object/<key>       - one object's detail rows (Page 3)
@@ -64,7 +69,8 @@ from app.modules.schema_diff.loader import (
     default_environment,
     environment_status,
     environments_for_engine,
-    load_many_service_databases,
+    list_service_databases,
+    load_one_database_schema,
     snapshot_root,
 )
 from app.modules.schema_diff.normalize import flatten
@@ -147,6 +153,29 @@ def api_environments():
     })
 
 
+@schema_diff_bp.route("/api/databases")
+@login_required
+def api_databases():
+    """Database names discovered in one project's Service snapshot for one
+    environment — populates the Setup page's per-project "Database"
+    dropdown (Step 4), shown once that project's Environment is chosen.
+    Never assumes any of these names match another project's — the user
+    picks explicitly."""
+    project = Project.query.get_or_404(request.args.get("project_id", type=int))
+    engine = request.args.get("engine", "")
+    service_id = request.args.get("service_id", type=int)
+    environment = request.args.get("environment", "")
+    if engine not in ENGINES:
+        return jsonify({"error": f"engine must be one of {ENGINES}"}), 400
+    service = Service.query.get(service_id)
+    if not service:
+        return jsonify({"error": f"Unknown service_id: {service_id}"}), 400
+    if not environment:
+        return jsonify({"error": "environment is required"}), 400
+
+    return jsonify(list_service_databases(project.name, environment, engine, service.name))
+
+
 # ── comparison run ─────────────────────────────────────────────────────────
 @schema_diff_bp.route("/api/compare", methods=["POST"])
 @login_required
@@ -176,6 +205,7 @@ def api_compare():
     for p in raw_projects:
         pid = p.get("project_id")
         environment = (p.get("environment") or "").strip()
+        database = (p.get("database") or "").strip()
         if pid in seen_ids:
             return jsonify({"error": "Each project can only be selected once"}), 400
         seen_ids.add(pid)
@@ -184,7 +214,12 @@ def api_compare():
             return jsonify({"error": f"Unknown project_id: {pid}"}), 400
         if not environment:
             return jsonify({"error": f"An environment is required for project '{project.name}'"}), 400
-        entries.append({"project_id": project.id, "project_name": project.name, "environment": environment})
+        if not database:
+            return jsonify({"error": f"A database is required for project '{project.name}'"}), 400
+        entries.append({
+            "project_id": project.id, "project_name": project.name,
+            "environment": environment, "database": database,
+        })
 
     # Baseline: explicit if given and valid, otherwise the first submitted
     # project — always echoed back in the result so the UI can label it.
@@ -193,15 +228,16 @@ def api_compare():
     entries.sort(key=lambda e: 0 if e["project_id"] == baseline_project_id else 1)
     baseline_name = entries[0]["project_name"]
 
-    selections = [(e["project_name"], e["environment"]) for e in entries]
-    per_project = load_many_service_databases(selections, engine, service.name)
-    flat = {name: flatten(engine, databases) for name, databases in per_project.items()}
+    # Each project contributes exactly the ONE database it chose — never
+    # every database the Service's snapshot happens to contain, and never
+    # aligned across projects by name (see module docstring).
+    flat = {
+        e["project_name"]: flatten(engine, load_one_database_schema(
+            e["project_name"], e["environment"], engine, service.name, e["database"]
+        ))
+        for e in entries
+    }
     comparison = compare_sites(engine, baseline_name, flat, options, search_object)
-
-    # Attach the databases actually found per project — display-only,
-    # never used for comparison itself.
-    for e in entries:
-        e["databases_found"] = sorted((per_project.get(e["project_name"]) or {}).keys())
 
     result_id = str(uuid.uuid4())[:8]
     result = {
@@ -218,7 +254,7 @@ def api_compare():
         "snapshot_status": [
             {**environment_status(e["project_name"], e["environment"], engine, service.name),
              "project_id": e["project_id"], "project_name": e["project_name"],
-             "database_count": len(e["databases_found"])}
+             "database": e["database"]}
             for e in entries
         ],
         **comparison,
@@ -258,10 +294,13 @@ def api_get_object_detail(result_id, object_key):
 
     engine = result["engine"]
     service_name = result["service_name"]
-    by_name = {e["project_name"]: e["environment"] for e in result["projects"]}
-    selections = [(name, by_name[name]) for name in all_sites]
-    per_project = load_many_service_databases(selections, engine, service_name)
-    flat = {name: flatten(engine, databases) for name, databases in per_project.items()}
+    by_project = {e["project_name"]: e for e in result["projects"]}
+    flat = {
+        name: flatten(engine, load_one_database_schema(
+            name, by_project[name]["environment"], engine, service_name, by_project[name]["database"]
+        ))
+        for name in all_sites
+    }
     sites_objs = {s: flat[s][object_key] for s in all_sites}
     rows = build_detail_rows(obj_summary["type"], sites_objs, result["options"])
     return jsonify({

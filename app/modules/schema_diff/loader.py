@@ -213,12 +213,25 @@ def load_service_databases(project_name: str, environment: str, engine: str, ser
     return entry.get("databases") or {}
 
 
-def load_many_service_databases(selections: list, engine: str, service_name: str) -> dict:
+def list_service_databases(project_name: str, environment: str, engine: str, service_name: str) -> list:
     """
-    selections: [(project_name, environment), ...]. Returns
-    {project_name: databases_dict} for a comparison run scoped to one service.
+    Every database name this project's Service snapshot discovered — used
+    to populate the Setup page's per-project "Database" dropdown (Step 4).
+    Database names are never assumed to match across projects (the same
+    logical application can live in a differently-named database in every
+    project) — the user picks explicitly which one participates in a
+    comparison; see load_one_database_schema().
     """
-    return {
-        project_name: load_service_databases(project_name, environment, engine, service_name)
-        for project_name, environment in selections
-    }
+    return sorted(load_service_databases(project_name, environment, engine, service_name).keys())
+
+
+def load_one_database_schema(project_name: str, environment: str, engine: str, service_name: str, database_name: str) -> dict:
+    """
+    The schema body for exactly ONE user-selected database within one
+    project's Service snapshot, or {} if it's missing (never raises) —
+    callers treat that like "this project has none of this database's
+    objects", which the comparison engine already renders as every object
+    being "missing" from this project.
+    """
+    databases = load_service_databases(project_name, environment, engine, service_name)
+    return databases.get(database_name) or {}

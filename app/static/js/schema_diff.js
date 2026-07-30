@@ -41,7 +41,7 @@ function sdSelectEngine(engine, btn) {
     // its picker reloaded against the newly chosen engine.
     Object.keys(sdSelectedProjects).forEach(projectId => {
         const row = document.querySelector(`.sd-project-row[data-project-id="${projectId}"]`);
-        if (row) sdLoadProjectEnvironments(projectId, row.querySelector(".sd-project-env"));
+        if (row) sdLoadProjectEnvironments(projectId, row.querySelector(".sd-project-env"), row.querySelector(".sd-project-db"));
     });
     sdRefreshStatusSection();
     sdUpdateRunButtonState();
@@ -87,7 +87,7 @@ function sdSelectService(serviceId, serviceName, btn) {
     // project needs its environment picker reloaded against the new service.
     Object.keys(sdSelectedProjects).forEach(projectId => {
         const row = document.querySelector(`.sd-project-row[data-project-id="${projectId}"]`);
-        if (row) sdLoadProjectEnvironments(projectId, row.querySelector(".sd-project-env"));
+        if (row) sdLoadProjectEnvironments(projectId, row.querySelector(".sd-project-env"), row.querySelector(".sd-project-db"));
     });
     sdRefreshStatusSection();
     sdUpdateRunButtonState();
@@ -98,13 +98,14 @@ function sdToggleProject(checkbox) {
     const projectId = checkbox.value;
     const row = checkbox.closest(".sd-project-row");
     const envSelect = row.querySelector(".sd-project-env");
+    const dbSelect = row.querySelector(".sd-project-db");
     const projectName = row.dataset.projectName;
 
     if (checkbox.checked) {
-        sdSelectedProjects[projectId] = { name: projectName, environment: null, environments: [] };
+        sdSelectedProjects[projectId] = { name: projectName, environment: null, environments: [], database: null, databases: [] };
         envSelect.style.display = "inline-block";
         if (sdEngine) {
-            sdLoadProjectEnvironments(projectId, envSelect);
+            sdLoadProjectEnvironments(projectId, envSelect, dbSelect);
         } else {
             envSelect.disabled = true;
             envSelect.innerHTML = '<option value="">Select an engine first</option>';
@@ -113,15 +114,19 @@ function sdToggleProject(checkbox) {
         delete sdSelectedProjects[projectId];
         envSelect.style.display = "none";
         envSelect.innerHTML = "";
+        dbSelect.style.display = "none";
+        dbSelect.innerHTML = "";
     }
     sdRefreshBaselineList();
     sdRefreshStatusSection();
     sdUpdateRunButtonState();
 }
 
-function sdLoadProjectEnvironments(projectId, envSelect) {
+function sdLoadProjectEnvironments(projectId, envSelect, dbSelect) {
     envSelect.disabled = true;
     envSelect.innerHTML = '<option value="">Loading…</option>';
+    dbSelect.style.display = "none";
+    dbSelect.innerHTML = "";
     fetch(`/schema-diff/api/environments?project_id=${encodeURIComponent(projectId)}&engine=${sdEngine}&service_id=${sdServiceId}`)
         .then(r => r.json())
         .then(data => {
@@ -141,6 +146,9 @@ function sdLoadProjectEnvironments(projectId, envSelect) {
                 envSelect.disabled = false;
                 info.environment = info.default || info.environments[0].environment;
             }
+            if (info.environment) {
+                sdLoadProjectDatabases(projectId, dbSelect);
+            }
             sdRefreshStatusSection();
             sdUpdateRunButtonState();
         })
@@ -152,10 +160,55 @@ function sdLoadProjectEnvironments(projectId, envSelect) {
 function sdEnvChanged(envSelect) {
     const row = envSelect.closest(".sd-project-row");
     const projectId = row.dataset.projectId;
+    const dbSelect = row.querySelector(".sd-project-db");
     if (sdSelectedProjects[projectId]) {
         sdSelectedProjects[projectId].environment = envSelect.value;
     }
+    if (envSelect.value) {
+        sdLoadProjectDatabases(projectId, dbSelect);
+    }
     sdRefreshStatusSection();
+    sdUpdateRunButtonState();
+}
+
+// ── Page 1, step 2b: per-project database selection ──────────────────────
+// Database names are never assumed to match across projects — the same
+// logical application can live in a differently-named database in every
+// project, so the user picks explicitly which one participates.
+function sdLoadProjectDatabases(projectId, dbSelect) {
+    const info = sdSelectedProjects[projectId];
+    if (!info || !info.environment) return;
+    dbSelect.disabled = true;
+    dbSelect.style.display = "inline-block";
+    dbSelect.innerHTML = '<option value="">Loading…</option>';
+    fetch(`/schema-diff/api/databases?project_id=${encodeURIComponent(projectId)}&engine=${sdEngine}&service_id=${sdServiceId}&environment=${encodeURIComponent(info.environment)}`)
+        .then(r => r.json())
+        .then(databases => {
+            const current = sdSelectedProjects[projectId];
+            if (!current) return; // project was unchecked while this request was in flight
+            current.databases = databases || [];
+            if (!current.databases.length) {
+                dbSelect.innerHTML = '<option value="">No databases found</option>';
+                dbSelect.disabled = true;
+                current.database = null;
+            } else {
+                dbSelect.innerHTML = current.databases.map(d => `<option value="${d}">${d}</option>`).join("");
+                dbSelect.disabled = false;
+                current.database = current.databases[0];
+            }
+            sdUpdateRunButtonState();
+        })
+        .catch(() => {
+            dbSelect.innerHTML = '<option value="">Could not load</option>';
+        });
+}
+
+function sdDbChanged(dbSelect) {
+    const row = dbSelect.closest(".sd-project-row");
+    const projectId = row.dataset.projectId;
+    if (sdSelectedProjects[projectId]) {
+        sdSelectedProjects[projectId].database = dbSelect.value;
+    }
     sdUpdateRunButtonState();
 }
 
@@ -210,9 +263,10 @@ function sdRefreshStatusSection() {
         const entry = (info.environments || []).find(e => e.environment === info.environment);
         const [color, label] = entry ? sdFreshnessColorLabel(entry) : ["var(--dba-text-4)", "Loading…"];
         const envLabel = info.environment ? ` (${info.environment})` : "";
+        const dbLabel = info.database ? ` → <code>${info.database}</code>` : "";
         return `<div class="sd-status-row">
             <span class="sd-status-dot" style="background:${color}"></span>
-            <span style="font-weight:500;min-width:160px">${info.name}${envLabel}</span>
+            <span style="font-weight:500;min-width:160px">${info.name}${envLabel}${dbLabel}</span>
             <span style="color:${color};flex:1">${label}${entry && entry.error ? ' — ' + entry.error : ''}</span>
             <span style="color:var(--dba-text-4);font-size:10px">${entry && entry.server_version || ''}</span>
         </div>`;
@@ -223,7 +277,7 @@ function sdStatusRowsHtml(entries) {
     return entries.map(s => {
         const [color, label] = sdFreshnessColorLabel(s);
         const label2 = s.project_name ? `${s.project_name} (${s.environment})` : s.environment;
-        const dbLabel = (s.database_count != null) ? ` — ${s.database_count} database(s)` : "";
+        const dbLabel = s.database ? ` → <code>${s.database}</code>` : "";
         return `<div class="sd-status-row">
             <span class="sd-status-dot" style="background:${color}"></span>
             <span style="font-weight:500;min-width:160px">${label2}${dbLabel}</span>
@@ -245,13 +299,13 @@ function sdFreshnessColorLabel(s) {
 function sdUpdateRunButtonState() {
     const ids = Object.keys(sdSelectedProjects);
     const ok = sdEngine && sdServiceId && ids.length >= 2 && sdBaselineProjectId
-        && ids.every(id => sdSelectedProjects[id].environment);
+        && ids.every(id => sdSelectedProjects[id].environment && sdSelectedProjects[id].database);
     document.getElementById("sd-run-btn").disabled = !ok;
 }
 
 function sdRunComparison() {
     const projects = Object.entries(sdSelectedProjects).map(([id, info]) => ({
-        project_id: parseInt(id), environment: info.environment,
+        project_id: parseInt(id), environment: info.environment, database: info.database,
     }));
     const options = {};
     document.querySelectorAll("#sd-options input").forEach(i => { options[i.value] = i.checked; });
@@ -301,10 +355,10 @@ function sdRunComparison() {
 function sdRenderSummaryPage(result) {
     const engLabel = SD_ENGINE_LABEL[result.engine] || result.engine;
     const others = result.projects.filter(p => p.project_id !== result.baseline_project_id)
-        .map(p => `${p.project_name} (${p.environment})`);
+        .map(p => `${p.project_name} (${p.environment} → ${p.database})`);
     const baseline = result.projects.find(p => p.project_id === result.baseline_project_id);
     document.getElementById("sd-summary-title").textContent =
-        `${engLabel} · ${result.service_name} — Baseline: ${baseline.project_name} (${baseline.environment}) vs ${others.join(", ")}`;
+        `${engLabel} · ${result.service_name} — Baseline: ${baseline.project_name} (${baseline.environment} → ${baseline.database}) vs ${others.join(", ")}`;
     document.getElementById("sd-summary-sub").textContent =
         `Generated ${sdFormatTs(result.generated_at)}` +
         (result.search_object ? ` · filtered to "${result.search_object}"` : "");
@@ -431,12 +485,12 @@ function sdRenderDetailPage(detail) {
     const sites = detail.all_sites;
     const baselineId = sdCurrentResult ? sdCurrentResult.baseline_project_id : null;
     const envByName = {};
-    (detail.projects || []).forEach(p => { envByName[p.project_name] = { environment: p.environment, isBaseline: p.project_id === baselineId }; });
+    (detail.projects || []).forEach(p => { envByName[p.project_name] = { environment: p.environment, database: p.database, isBaseline: p.project_id === baselineId }; });
 
     document.getElementById("sd-detail-thead-row").innerHTML =
         `<th>Field</th>` + sites.map(s => {
             const meta = envByName[s] || {};
-            const envLabel = meta.environment ? ` (${meta.environment})` : "";
+            const envLabel = meta.environment ? ` (${meta.environment} → ${meta.database})` : "";
             const badge = meta.isBaseline ? ' <span class="badge bg-primary" style="font-size:8px">baseline</span>' : "";
             return `<th>${s}${envLabel}${badge}</th>`;
         }).join("");

@@ -65,6 +65,7 @@
             <span style="min-width:110px">{{ p.name }}</span>
           </label>
           <select class="form-select form-select-sm sd-project-env" style="display:none" onchange="sdEnvChanged(this)"></select>
+          <select class="form-select form-select-sm sd-project-db" style="display:none" onchange="sdDbChanged(this)"></select>
         </div>
         {% endfor %}
       </div>
@@ -221,8 +222,8 @@
 <style>
 .sd-engine-btn.active{border-color:var(--dba-blue);background:var(--dba-blue-bg);color:var(--dba-blue)}
 .sd-site-check{display:flex;align-items:center;gap:8px;padding:4px 2px;font-size:12px}
-.sd-project-row{display:flex;align-items:center;gap:8px;padding:3px 2px}
-.sd-project-row .sd-project-env{width:auto;flex:1;font-size:11px}
+.sd-project-row{display:flex;align-items:center;gap:8px;padding:3px 2px;flex-wrap:wrap}
+.sd-project-row .sd-project-env,.sd-project-row .sd-project-db{width:auto;flex:1;font-size:11px;min-width:90px}
 .sd-baseline-radio{display:flex;align-items:center;gap:8px;font-size:13px;padding:3px 2px}
 .sd-status-row{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:0.5px solid var(--dba-border);font-size:12px}
 .sd-status-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
