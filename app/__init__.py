@@ -40,9 +40,8 @@ def create_app(config_name: str | None = None) -> Flask:
         from app.models.server import Server
         from app.models.tool_user import ToolUser
         from app.models.service import Service
-        from app.models.project_service_mapping import ProjectServiceMapping
         return {"db": db, "Project": Project, "Server": Server, "ToolUser": ToolUser,
-                "Service": Service, "ProjectServiceMapping": ProjectServiceMapping}
+                "Service": Service}
 
     app.logger.info("DBA Operations Tool started in '%s' mode", app.config.get("ENV_NAME"))
 

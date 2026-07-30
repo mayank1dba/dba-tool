@@ -1,15 +1,22 @@
 """
 Service model.
 
-A Service is a logical application service within an engine (e.g. MySQL's
-"Main MySQL", "Session DB", "Hopper"; MongoDB's "Lead MongoDB", "CDR
-MongoDB") — NOT tied to any one project or physical database name. Managed
-under the Service Management module (admin/DBA only). Every project then
-maps each service it uses to its own physical database name via
-ProjectServiceMapping — the same service can point at a differently named
-database in every project.
+A Service represents one database INSTANCE or cluster (e.g. Tata's "Main
+MySQL" server, its separate "Session DB" server, its "Hopper" server) —
+NOT a single database. One instance can (and usually does) host many
+application databases/schemas; the extraction scripts auto-discover all of
+them (see scripts/schema_diff/extract_*.py), excluding system databases.
 
-Schema Diff compares by Service, never by physical database name — see
+A Service is a pure logical label (name + engine + description), reusable
+across every project — connection info is never stored here. Instead, an
+existing Server row (app/models/server.py — the same connection metadata
+every other module already uses to reach a customer's DB) is tagged with
+`Server.service_id` to say "this Server is the connection for this Service,
+in this Server's project+environment". Managed under the Service
+Management module (admin-only CRUD); tagging a Server with a Service
+happens on the Servers module's own create/edit form.
+
+Schema Diff compares by Service across projects — see
 app/modules/schema_diff/ and docs/schema_diff_snapshots.md.
 """
 
@@ -34,9 +41,9 @@ class Service(db.Model):
         db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
     )
 
-    mappings = db.relationship(
-        "ProjectServiceMapping", backref="service", lazy="dynamic", cascade="all, delete-orphan"
-    )
+    # Server.service_id -> this. A Service can be backed by many Servers
+    # (one per project+environment that runs it); see Server model.
+    servers = db.relationship("Server", backref="service", lazy="dynamic")
 
     __table_args__ = (
         db.UniqueConstraint("name", "engine", name="uq_service_name_per_engine"),

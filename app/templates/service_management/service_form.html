@@ -2,7 +2,7 @@
 {% block title %}{{ 'Edit' if action == 'edit' else 'Add' }} Service — DBA Ops Tool{% endblock %}
 {% block content %}
 <div class="dba-page-title">{{ 'Edit' if action == 'edit' else 'Add' }} Service</div>
-<div class="dba-page-sub mb-3">Logical services never carry a physical database name themselves — that's set per-project on the <a href="{{ url_for('service_management.mapping_page') }}">mapping page</a>.</div>
+<div class="dba-page-sub mb-3">A Service never stores connection info itself — tag a <a href="{{ url_for('servers.list_servers') }}">Server</a> with this Service to say which instance backs it for a given project+environment.</div>
 
 {% with messages = get_flashed_messages(with_categories=true) %}
 {% for cat, msg in messages %}

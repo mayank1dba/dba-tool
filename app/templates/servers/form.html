@@ -118,6 +118,34 @@
                     <div id="pmm-node-error" class="small text-danger mt-1" style="display:none"></div>
                 </div>
 
+                <div class="col-12">
+                    <hr class="my-1">
+                    <div class="small text-muted mb-2 mt-2">
+                        <i class="ti ti-git-compare" style="font-size:13px" aria-hidden="true"></i>
+                        <strong>Schema Diff Service</strong> — tag this server as the connection for one Service (a whole instance/cluster) so its
+                        extraction config can be downloaded below once saved.
+                    </div>
+                    <label class="form-label d-flex align-items-center gap-2">
+                        Service
+                        <span class="badge text-bg-secondary" style="font-size:10px">optional</span>
+                    </label>
+                    <select name="service_id" class="form-select form-select-sm">
+                        <option value="">— none —</option>
+                        {% for s in services %}
+                        <option value="{{ s.id }}" data-engine="{{ s.engine.value }}"
+                            {% if form.get('service_id')|string == s.id|string %}selected{% endif %}>
+                            {{ s.name }} ({{ s.engine.value }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <div class="small text-muted mt-1">Must match this server's Database engine — see <a href="{{ url_for('service_management.list_services') }}">Service Management</a> to create new ones.</div>
+                    {% if server and server.service_id %}
+                    <a href="{{ url_for('servers.export_schema_diff_config', server_id=server.id) }}" class="btn btn-sm btn-outline-primary mt-2">
+                        <i class="ti ti-download" aria-hidden="true"></i> Download extraction config
+                    </a>
+                    {% endif %}
+                </div>
+
                 {% if server %}
                 <div class="col-12">
                     <div class="form-check">

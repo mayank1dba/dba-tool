@@ -5,19 +5,22 @@ Schema Diff — MongoDB snapshot extractor.
 Standalone script — no Flask/app/SQLAlchemy import. Captures ONLY
 collections and their indexes — deliberately never document schema,
 sampled documents, or BSON field structure (Mongo has no fixed schema to
-diff). Fully configuration-driven: it never lists "every database on the
-server" — it only ever connects to the databases explicitly named in its
-config, one per logical Service (see app/models/service.py and
-docs/schema_diff_snapshots.md). Writes:
+diff). A Service represents one whole MongoDB instance/cluster — this
+script auto-discovers EVERY application database on it (excluding system
+databases), it never requires naming individual databases up front.
+Writes one JSON file per environment, MERGING this run's Service entry
+into it rather than overwriting the whole file (a file can hold several
+Services, each independently extracted, possibly from different physical
+clusters):
 
     <out-dir>/<environment>/mongo.json
 
 Usage:
-    python3 extract_mongo.py --config tata-production-mongo.json
+    python3 extract_mongo.py --config tata-production-main-mongo.json
 
-Generate that config from the app's Service Management > Project Database
-Mapping page ("Export Extraction Configuration"), or hand-write one — see
-docs/schema_diff_snapshots.md for the exact shape.
+Generate that config from the app's Servers module ("Download extraction
+config", shown once a Server is tagged with a Service), or hand-write one
+— see docs/schema_diff_snapshots.md for the exact shape.
 
 Config loading is isolated in load_config() below — the only seam this
 script has to a configuration source; see extract_mysql.py's module
@@ -36,6 +39,7 @@ from datetime import datetime, timezone
 from pymongo import MongoClient
 
 ENGINE = "mongodb"
+SYSTEM_DBS = {"admin", "local", "config"}
 
 
 def parse_args():
@@ -75,6 +79,12 @@ def connect(connection: dict):
     )
 
 
+def list_databases(client):
+    """Every application database on this instance — system databases are
+    never customer schema, always excluded; no other filtering."""
+    return [d for d in client.list_database_names() if d not in SYSTEM_DBS]
+
+
 def extract_indexes(coll):
     out = []
     for name, spec in coll.index_information().items():
@@ -90,10 +100,7 @@ def extract_indexes(coll):
 
 
 def extract_database(db):
-    """Schema body for exactly one database — one logical Service maps to
-    exactly one of these (see module docstring); this function has no
-    idea what a "Service" is, it just extracts whatever database it's
-    given a handle to."""
+    """Schema body for exactly one application database."""
     collections = {}
     for info in db.list_collections():
         name = info["name"]
@@ -109,50 +116,65 @@ def extract_database(db):
     return {"collections": collections}
 
 
+def merge_service_entry(out_path: str, service_entry: dict, project: str, environment: str):
+    """Load the existing file (if any) and replace/insert this run's
+    service entry, leaving every other Service's entry in the file
+    untouched — a file can hold several independently-extracted Services."""
+    existing = {"schema_version": "3.0", "engine": ENGINE, "project": project,
+                "environment": environment, "services": []}
+    if os.path.exists(out_path):
+        try:
+            with open(out_path) as f:
+                existing = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+    services = [s for s in existing.get("services", []) if s.get("service_name") != service_entry["service_name"]]
+    services.append(service_entry)
+    existing["services"] = services
+    existing["schema_version"] = "3.0"
+    existing["engine"] = ENGINE
+    existing["project"] = project
+    existing["environment"] = environment
+    return existing
+
+
 def main():
     args = parse_args()
     config = load_config(args)
 
     if config.get("engine") != ENGINE:
         raise ValueError(f"Config engine is '{config.get('engine')}', expected '{ENGINE}'")
-    services = config.get("services") or []
-    if not services:
-        raise ValueError("Config has no services — nothing to extract")
+    service_name = config.get("service")
+    if not service_name:
+        raise ValueError("Config is missing 'service'")
 
     started = datetime.now(timezone.utc)
     client = connect(config["connection"])
     try:
         server_version = client.server_info().get("version")
-        service_snapshots = []
-        for entry in services:
-            service_name, database_name = entry["service"], entry["database"]
-            schema = extract_database(client[database_name])
-            service_snapshots.append({
-                "service_name": service_name, "database_name": database_name, "schema": schema,
-            })
+        databases = {name: extract_database(client[name]) for name in list_databases(client)}
     finally:
         client.close()
 
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
-    snapshot = {
-        "schema_version": "2.0",
-        "engine": ENGINE,
-        "project": config["project"],
-        "environment": config["environment"],
+    service_entry = {
+        "service_name": service_name,
         "generated_at": started.isoformat(),
         "server_version": server_version,
         "generator": {"host": config["connection"]["host"], "duration_ms": duration_ms},
-        "services": service_snapshots,
+        "databases": databases,
     }
 
     out_dir = os.path.join(config["out_dir"], config["environment"])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "mongo.json")
+    snapshot = merge_service_entry(out_path, service_entry, config["project"], config["environment"])
+
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".mongo-", suffix=".json.tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(snapshot, f, indent=2, default=str)
     os.replace(tmp_path, out_path)
-    print(f"Wrote {out_path} ({len(service_snapshots)} service(s), {duration_ms}ms)")
+    print(f"Wrote {out_path} — service '{service_name}': {len(databases)} database(s), {duration_ms}ms")
 
 
 if __name__ == "__main__":

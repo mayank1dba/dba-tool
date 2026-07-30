@@ -5,20 +5,23 @@ Schema Diff — PostgreSQL snapshot extractor.
 Standalone script — no Flask/app/SQLAlchemy import. Captures schemas,
 tables (including partitioned tables), columns, indexes, constraints,
 views, materialized views, sequences, triggers, functions/procedures, and
-extensions. Fully configuration-driven: it only ever connects to the
-databases explicitly named in its config, one per logical Service (see
-app/models/service.py and docs/schema_diff_snapshots.md) — Postgres needs
-a separate connection per database (unlike MySQL/Mongo), so one connection
-is opened and closed per service. Writes:
+extensions. A Service represents one whole Postgres server/cluster — this
+script auto-discovers EVERY non-template, non-system application database
+on it (excluding "postgres" itself), connecting to each separately (a
+Postgres requirement, unlike MySQL/Mongo) since a connection is scoped to
+one database. Writes one JSON file per environment, MERGING this run's
+Service entry into it rather than overwriting the whole file (a file can
+hold several Services, each independently extracted, possibly from
+different physical servers):
 
     <out-dir>/<environment>/postgres.json
 
 Usage:
-    python3 extract_postgres.py --config tata-production-postgres.json
+    python3 extract_postgres.py --config tata-production-voicebot-postgres.json
 
-Generate that config from the app's Service Management > Project Database
-Mapping page ("Export Extraction Configuration"), or hand-write one — see
-docs/schema_diff_snapshots.md for the exact shape.
+Generate that config from the app's Servers module ("Download extraction
+config", shown once a Server is tagged with a Service), or hand-write one
+— see docs/schema_diff_snapshots.md for the exact shape.
 
 Config loading is isolated in load_config() below — the only seam this
 script has to a configuration source; see extract_mysql.py's module
@@ -38,6 +41,7 @@ from datetime import datetime, timezone
 import psycopg2
 
 SYSTEM_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
+SYSTEM_DATABASES = {"postgres"}
 ENGINE = "postgresql"
 
 
@@ -76,6 +80,15 @@ def connect(connection: dict, dbname: str):
     )
     conn.autocommit = True
     return conn
+
+
+def list_databases(conn):
+    """Every non-template, non-system application database on this
+    server — connects via whichever database the config points at
+    (commonly "postgres"), then discovers the rest via pg_database."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT datname FROM pg_database WHERE NOT datistemplate")
+        return [r[0] for r in cur.fetchall() if r[0] not in SYSTEM_DATABASES]
 
 
 def list_schemas(cur):
@@ -334,9 +347,8 @@ def extract_extensions(cur):
 
 
 def extract_database(conn):
-    """Schema body for exactly one database (the connection is already
-    scoped to it) — one logical Service maps to exactly one of these (see
-    module docstring)."""
+    """Schema body for exactly one application database (the connection
+    is already scoped to it)."""
     with conn.cursor() as cur:
         schemas = {s: {
             "tables": extract_tables(cur, s),
@@ -351,54 +363,80 @@ def extract_database(conn):
     return {"schemas": schemas, "extensions": extensions}
 
 
+def merge_service_entry(out_path: str, service_entry: dict, project: str, environment: str):
+    """Load the existing file (if any) and replace/insert this run's
+    service entry, leaving every other Service's entry in the file
+    untouched — a file can hold several independently-extracted Services."""
+    existing = {"schema_version": "3.0", "engine": ENGINE, "project": project,
+                "environment": environment, "services": []}
+    if os.path.exists(out_path):
+        try:
+            with open(out_path) as f:
+                existing = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+    services = [s for s in existing.get("services", []) if s.get("service_name") != service_entry["service_name"]]
+    services.append(service_entry)
+    existing["services"] = services
+    existing["schema_version"] = "3.0"
+    existing["engine"] = ENGINE
+    existing["project"] = project
+    existing["environment"] = environment
+    return existing
+
+
 def main():
     args = parse_args()
     config = load_config(args)
 
     if config.get("engine") != ENGINE:
         raise ValueError(f"Config engine is '{config.get('engine')}', expected '{ENGINE}'")
-    services = config.get("services") or []
-    if not services:
-        raise ValueError("Config has no services — nothing to extract")
+    service_name = config.get("service")
+    if not service_name:
+        raise ValueError("Config is missing 'service'")
 
     started = datetime.now(timezone.utc)
-    server_version = None
-    service_snapshots = []
-    # Postgres needs a separate connection per database, unlike MySQL/Mongo.
-    for entry in services:
-        service_name, database_name = entry["service"], entry["database"]
-        conn = connect(config["connection"], database_name)
+    connection = config["connection"]
+
+    # Connect once to whatever database the config points at (a common
+    # convention is "postgres") purely to discover the real application
+    # databases on this server, then open one connection per database.
+    discovery_conn = connect(connection, connection.get("discovery_dbname") or "postgres")
+    try:
+        with discovery_conn.cursor() as cur:
+            cur.execute("SHOW server_version")
+            server_version = cur.fetchone()[0]
+        db_names = list_databases(discovery_conn)
+    finally:
+        discovery_conn.close()
+
+    databases = {}
+    for db_name in db_names:
+        conn = connect(connection, db_name)
         try:
-            with conn.cursor() as cur:
-                cur.execute("SHOW server_version")
-                server_version = cur.fetchone()[0]
-            schema = extract_database(conn)
+            databases[db_name] = extract_database(conn)
         finally:
             conn.close()
-        service_snapshots.append({
-            "service_name": service_name, "database_name": database_name, "schema": schema,
-        })
 
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
-    snapshot = {
-        "schema_version": "2.0",
-        "engine": ENGINE,
-        "project": config["project"],
-        "environment": config["environment"],
+    service_entry = {
+        "service_name": service_name,
         "generated_at": started.isoformat(),
         "server_version": server_version,
-        "generator": {"host": config["connection"]["host"], "duration_ms": duration_ms},
-        "services": service_snapshots,
+        "generator": {"host": connection["host"], "duration_ms": duration_ms},
+        "databases": databases,
     }
 
     out_dir = os.path.join(config["out_dir"], config["environment"])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "postgres.json")
+    snapshot = merge_service_entry(out_path, service_entry, config["project"], config["environment"])
+
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".postgres-", suffix=".json.tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(snapshot, f, indent=2, default=str)
     os.replace(tmp_path, out_path)
-    print(f"Wrote {out_path} ({len(service_snapshots)} service(s), {duration_ms}ms)")
+    print(f"Wrote {out_path} — service '{service_name}': {len(databases)} database(s), {duration_ms}ms")
 
 
 if __name__ == "__main__":

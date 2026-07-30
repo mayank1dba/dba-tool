@@ -51,6 +51,14 @@ class Server(db.Model):
         db.Integer, db.ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
+    # Optional: tags this Server as the connection to use when extracting
+    # a Schema Diff Service's snapshot for this project+environment (see
+    # app/models/service.py). Most Servers have no Service association —
+    # this is purely a Schema Diff concern, unrelated to monitoring.
+    service_id = db.Column(
+        db.Integer, db.ForeignKey("services.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
     # --- Identity -------------------------------------------------------
     name = db.Column(db.String(120), nullable=False)  # friendly label, e.g. "mysql-prod-01"
     environment = db.Column(db.Enum(Environment), nullable=False, default=Environment.PRODUCTION)

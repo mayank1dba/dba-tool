@@ -82,6 +82,14 @@ function sdSelectService(serviceId, serviceName, btn) {
     sdServiceName = serviceName;
     document.querySelectorAll(".sd-service-btn").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
+
+    // Freshness/availability is per-service, so every already-checked
+    // project needs its environment picker reloaded against the new service.
+    Object.keys(sdSelectedProjects).forEach(projectId => {
+        const row = document.querySelector(`.sd-project-row[data-project-id="${projectId}"]`);
+        if (row) sdLoadProjectEnvironments(projectId, row.querySelector(".sd-project-env"));
+    });
+    sdRefreshStatusSection();
     sdUpdateRunButtonState();
 }
 
@@ -114,7 +122,7 @@ function sdToggleProject(checkbox) {
 function sdLoadProjectEnvironments(projectId, envSelect) {
     envSelect.disabled = true;
     envSelect.innerHTML = '<option value="">Loading…</option>';
-    fetch(`/schema-diff/api/environments?project_id=${encodeURIComponent(projectId)}&engine=${sdEngine}`)
+    fetch(`/schema-diff/api/environments?project_id=${encodeURIComponent(projectId)}&engine=${sdEngine}&service_id=${sdServiceId}`)
         .then(r => r.json())
         .then(data => {
             const info = sdSelectedProjects[projectId];
@@ -215,7 +223,7 @@ function sdStatusRowsHtml(entries) {
     return entries.map(s => {
         const [color, label] = sdFreshnessColorLabel(s);
         const label2 = s.project_name ? `${s.project_name} (${s.environment})` : s.environment;
-        const dbLabel = s.database_name ? ` → <code>${s.database_name}</code>` : "";
+        const dbLabel = (s.database_count != null) ? ` — ${s.database_count} database(s)` : "";
         return `<div class="sd-status-row">
             <span class="sd-status-dot" style="background:${color}"></span>
             <span style="font-weight:500;min-width:160px">${label2}${dbLabel}</span>

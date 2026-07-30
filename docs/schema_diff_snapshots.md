@@ -5,48 +5,54 @@ compares comes from a JSON **snapshot** file, generated *on or near* each
 environment by a small standalone script (`scripts/schema_diff/extract_*.py`)
 and dropped into a shared snapshot directory the Flask app reads from.
 
-## Comparison hierarchy: Engine → Service → Project → Environment → Schema
+## Hierarchy: Project → Environment → Engine → Service → Databases → Schema
 
-Schema Diff compares by logical **Service**, never by physical database
-name. A Service (e.g. "Main MySQL", "Session DB", "Lead MongoDB") is a
-category of database that exists across every project, even though the
-actual database name backing it can differ per project — Tata's "Session
-DB" might be a database literally named `sessiondb`, while Info's "Session
-DB" is named `session`. Comparing by physical database name would silently
-compare the wrong things (or nothing at all) the moment names diverge like
-this; comparing by Service compares the right thing regardless of naming.
+A **Service** represents one whole database **instance or cluster** — e.g.
+Tata's "Main MySQL" server, its separate "Session DB" server, its "Hopper"
+server. It is **not** a single database: one instance typically hosts many
+application databases, and the extraction script **auto-discovers every
+one of them**, excluding system databases/schemas — there is no manual
+per-database mapping step.
 
-The full picture:
-
-- **Service** (`app/models/service.py`) — a logical service scoped to one
-  engine (MySQL/MongoDB/PostgreSQL), managed under **Service Management**
-  (`/service-management/`). Never project-specific, never carries a
-  physical database name itself.
-- **Project → Service → Environment → database name**
-  (`app/models/project_service_mapping.py`, the **Project Database
-  Mapping** page at `/service-management/mapping`) — each project maps
-  each Service it uses to its own physical database name, per environment
-  (e.g. Tata/Production/"Session DB" → `sessiondb`, Tata/DR/"Session DB" →
-  `sessiondb_dr`). This mapping is **only** consulted when generating an
-  extraction config (see below) — Schema Diff's comparison engine and
-  loader never read this table directly, they only ever read
-  already-generated snapshot files.
+- **Service** (`app/models/service.py`, managed under **Service
+  Management** at `/service-management/`) — a pure logical label: name +
+  engine + description + display order. Never carries connection info,
+  never project-specific. Admin-only CRUD.
+- **Server** (`app/models/server.py`, the same connection-metadata model
+  every other module already uses) — optionally tagged with
+  `Server.service_id` to say "this Server is the connection for this
+  Service, in this Server's project+environment". This is the **only**
+  place a Service's host/port/credentials live — Schema Diff has no
+  connection storage of its own, it reuses Servers entirely (including its
+  existing password encryption).
 - **Snapshot files** (`snapshots/<project>/<environment>/<engine>.json`)
-  — written by the extraction scripts, each containing a `"services"` list
-  where every entry already carries the resolved `service_name`,
-  `database_name`, and extracted `schema` together (see format below).
-- **Comparison** always: pick an Engine → pick a Service (its options come
-  from the Service catalog) → pick 2+ Projects, each with its own
-  Environment → pick a Baseline project → run. The comparison itself only
-  ever looks at the one matching `services[]` entry per project's
-  snapshot — never anything else in that project's databases.
+  — written by the extraction scripts. Each file can hold **multiple
+  Services** (each independently extracted, possibly from different
+  physical instances at different times) in a top-level `"services"`
+  list; every entry carries its own `service_name`, its own
+  `generated_at`/`server_version`/`generator` (since different Services in
+  the same file can come from entirely different servers), and a
+  `"databases"` dict of every application database discovered on that
+  instance.
+- **Comparison**: pick an Engine → pick a Service (options come from the
+  Service catalog) → pick 2+ Projects, each with its own Environment →
+  optionally pick a Baseline (defaults to the first selected project if
+  omitted, always shown clearly in the result) → run. The comparison
+  includes **every database** the Service's snapshot contains for each
+  project — a database present in one project's instance but missing from
+  another's is reported exactly like a missing table would be, since
+  that's a real, meaningful difference (e.g. Tata's "Main MySQL" instance
+  having a `kamailio` database that another project's doesn't).
 
-This is a deliberate change from an earlier revision of this module that
-compared whole snapshots (effectively "every database on the server") —
-that model made it impossible to compare correctly once two projects
-named their databases differently for the same logical purpose.
+This module has gone through two prior revisions before landing here — an
+earlier one scoped a Service to exactly *one* hand-mapped database per
+project (deliberately hiding physical database names from comparison); this
+one restores full multi-database comparison, scoped by Service *instance*
+rather than by "the whole server" or "one mapped database", so an
+instance's databases are compared as a set and a missing one is a real,
+surfaced signal.
 
-## Directory structure — unchanged by the Service-scoping above
+## Directory structure — unchanged across those revisions
 
 ```
 snapshots/
@@ -59,88 +65,79 @@ snapshots/
             mysql.json
 ```
 
-- One directory per **Project** (`Project.name`, exactly as it appears in
-  the Projects page).
+- One directory per **Project** (`Project.name`, exactly as in the
+  Projects page).
 - One subdirectory per **environment** (a free-form folder name — see
   `app/modules/schema_diff/loader.py`'s module docstring for why this is
   deliberately not a database-backed concept).
-- One JSON file per **engine**. The root is configurable via
-  `SNAPSHOT_STORE_PATH` (default `<repo>/snapshots`).
-- Since d94dc5b, creating a Project auto-creates
-  `snapshots/<project.name>/`; for a project created before that, just
-  `mkdir` it once.
+- One JSON file per **engine**. Root configurable via `SNAPSHOT_STORE_PATH`
+  (default `<repo>/snapshots`). Since d94dc5b, creating a Project
+  auto-creates `snapshots/<project.name>/`.
 
 ### Default environment per project
 
 When you check a project on the Schema Diff Setup page, its environment
 dropdown auto-selects: an environment literally named `Production`
-(case-insensitive) if this project has a snapshot for it under the chosen
-engine, otherwise whichever environment has the most recently generated
-snapshot. You can always override it per project before running.
+(case-insensitive) if this project has *this Service* extracted there,
+otherwise whichever environment has the most recent extraction of it. You
+can always override it per project before running.
 
 ## Quick start — from zero to a comparison
 
 1. **Create the Service(s) you need**, if they don't exist yet, in
    **Service Management** (`/service-management/`) — name, engine,
-   description, display order. Admin role required. A Service is created
-   once and reused by every project; you are not naming a database here.
-2. **Map each Project's Service → physical database name**, per
-   environment, on the **Project Database Mapping** page
-   (`/service-management/mapping?project_id=<id>`) — pick the project,
-   fill in each service's database name for each environment you use
-   ("Add environment" for a new one), Save. DBA role or above required to
-   save.
-3. **Export an extraction config** from the same mapping page — pick an
-   Engine + Environment, click "Download config". This produces a JSON
-   file like:
+   description, display order. One Service per distinct instance/cluster
+   (not per database). Admin role required.
+2. **Tag a Server with that Service**: open the Servers module
+   (`/servers/`), create or edit the `Server` row for that
+   project+environment+instance, pick the Service from the new "Schema
+   Diff Service" dropdown on the form (must match the Server's own
+   Database engine), Save. This is the *only* configuration step — no
+   database names to enter.
+3. **Download the extraction config** — once saved, the Server's edit
+   page shows a "Download extraction config" button (DBA role or above,
+   since it includes the Server's real decrypted password — reusing the
+   exact same credential already stored for monitoring is safe here
+   *because* a Service now represents the same scope as a Server, the
+   whole instance, not a narrower one). Produces:
 
    ```json
    {
      "project": "Tata",
      "environment": "Production",
      "engine": "mysql",
+     "service": "Main MySQL",
      "connection": {
-       "host": "", "port": 3306, "user": "", "password": "",
-       "password_file": null, "connect_timeout": 10
+       "host": "db1.prod.internal", "port": 3306, "user": "snapshot_ro",
+       "password": "...", "password_file": null, "connect_timeout": 10
      },
-     "services": [
-       {"service": "Main MySQL", "database": "tatatel"},
-       {"service": "Session DB", "database": "sessiondb"}
-     ],
-     "out_dir": "snapshots/Tata",
-     "options": {}
+     "out_dir": "snapshots/Tata"
    }
    ```
-
-   `connection.host`/`port`/`user` are best-effort prefilled from an
-   existing `Server` row for that project+engine+environment if one
-   matches (see the Projects/Servers module) — **`password` is always
-   left blank**: the credential stored against a `Server` is for live
-   monitoring and may carry broader privileges than the read-only account
-   extraction should use, so it's a deliberate manual step to fill it in
-   (or point `password_file` at one instead).
 4. **Run the extraction script for your engine**, pointing `--config` at
    that file:
 
    ```bash
-   python3 scripts/schema_diff/extract_mysql.py --config tata-production-mysql.json
-   python3 scripts/schema_diff/extract_mongo.py --config tata-production-mongo.json
-   python3 scripts/schema_diff/extract_postgres.py --config tata-production-postgres.json
+   python3 scripts/schema_diff/extract_mysql.py --config tata-production-main-mysql.json
+   python3 scripts/schema_diff/extract_mongo.py --config tata-production-main-mongo.json
+   python3 scripts/schema_diff/extract_postgres.py --config tata-production-voicebot-postgres.json
    ```
 
    Each script is standalone — no Flask/SQLAlchemy import, runs anywhere
    with network access to the target (the site itself, a jump host, a
    customer server, CI/CD, a scheduled task, cron — anywhere Python +
-   that engine's driver exist), and never lists "every database on the
-   server": it only ever connects to the databases named in
-   `services[]`. It writes `<out_dir>/<environment>/<engine>.json`,
-   prints the full path and service count on success, and always exits
-   non-zero with a message on `stderr` on failure.
-5. **Repeat steps 2–4 for every other project** you want to compare
-   (each with its own database names — that's the whole point).
+   that engine's driver exist). It auto-discovers **every** application
+   database on the instance (excluding system schemas) — nothing to name
+   up front — and writes/**merges** its Service's entry into
+   `<out_dir>/<environment>/<engine>.json`, leaving any *other* Service
+   already extracted into that same file untouched. Prints the database
+   count and duration on success; always exits non-zero with a message on
+   `stderr` on failure.
+5. **Repeat steps 2–4 for every other project** you want to compare, and
+   for every other Service.
 6. **Open Schema Diff** (`/schema-diff/`) — pick the Engine, pick the
    Service, check 2+ projects (each auto-defaults to "Production" if
-   present), pick a Baseline, Run.
+   present), Run.
 
 ### Future configuration sources
 
@@ -148,55 +145,61 @@ snapshot. You can always override it per project before running.
 configuration source — today that's a local JSON file. Adding a REST API,
 an agent, or plain CLI flags as alternative sources later only means
 adding another `load_config_from_*()` function and a dispatch inside
-`load_config()`; the extraction functions never change, since they only
-ever see a plain config dict.
+`load_config()`; the extraction/discovery functions never change, since
+they only ever see a plain config dict.
 
 ## Why a snapshot, not a live connection
 
 Projects being compared are isolated customer environments — the
 extraction script runs *at* the environment (or wherever has network
-access to it), with a read-only credential, and produces a small, portable
-JSON file. Getting that file into the shared `snapshots/` directory (scp,
-a shared mount, rsync, whatever fits your network) is a separate,
-deliberate step — the Flask app itself only ever reads files that are
-already there.
+access to it), with a read-only-in-spirit credential (in practice, the
+same one already stored for monitoring — see above), and produces a
+small, portable JSON file. Getting that file into the shared `snapshots/`
+directory (scp, a shared mount, rsync, whatever fits your network) is a
+separate, deliberate step — the Flask app itself only ever reads files
+that are already there.
 
 ## Snapshot format
 
 ```json
 {
-  "schema_version": "2.0",
+  "schema_version": "3.0",
   "engine": "mysql | mongodb | postgresql",
   "project": "Tata",
   "environment": "Production",
-  "generated_at": "2026-07-24T03:00:00Z",
-  "server_version": "8.0.39",
-  "generator": {"host": "db1.prod.internal", "duration_ms": 842},
   "services": [
     {
       "service_name": "Main MySQL",
-      "database_name": "tatatel",
-      "schema": { "...": "engine-specific body, see below" }
+      "generated_at": "2026-07-24T03:00:00Z",
+      "server_version": "8.0.39",
+      "generator": {"host": "db1.prod.internal", "duration_ms": 2352},
+      "databases": {
+        "tatatel": { "...": "engine-specific body, see below" },
+        "kamailio": { "...": "..." }
+      }
     },
     {
       "service_name": "Session DB",
-      "database_name": "sessiondb",
-      "schema": { "...": "..." }
+      "generated_at": "2026-07-24T04:00:00Z",
+      "server_version": "8.0.36",
+      "generator": {"host": "db2.prod.internal", "duration_ms": 410},
+      "databases": { "sessiondb": { "...": "..." } }
     }
   ]
 }
 ```
 
 `schema_version` lets the loader/parsers evolve without breaking older
-snapshots (`1.0` was the pre-Service-scoping format with a top-level
-`"databases"`/`"schemas"` key instead of `"services"` — a `1.0` snapshot
-must be re-extracted with the current scripts before it's usable, since
-the comparison engine only ever reads a service's `schema` body).
-`project`/`environment` are recorded for traceability, but the app never
-trusts them over the actual `<project>/<environment>` directory path a
-file was found under.
+snapshots. Earlier versions (`1.0` — single flat `"databases"`/`"schemas"`
+dict, no Service concept; `2.0` — one hand-mapped database per Service)
+must be re-extracted with the current scripts before they're usable; the
+comparison engine only reads `3.0`'s `"services"[].databases` shape.
+`generated_at`/`server_version`/`generator` live **per service**, not at
+the file's top level — different Services in the same file can come from
+entirely different physical instances extracted at different times, so a
+single shared timestamp wouldn't mean anything.
 
-### MySQL / MariaDB — a service's `schema` body
+### MySQL / MariaDB — one database's body (inside `databases.<name>`)
 
 ```json
 {
@@ -230,18 +233,17 @@ file was found under.
 }
 ```
 
-**Captured but ignorable at comparison time** (see Comparison Options on
-Page 1 — all default ON, i.e. ignored by default): `engine`, `charset`,
-`collation`, `auto_increment` (the table's current counter — the
-per-column `auto_increment` boolean flag is structural and always
-compared; the *value* is not). Never captured at all: row counts, table
-statistics, or anything else that isn't schema structure.
+**Captured but ignorable at comparison time** (Comparison Options on
+Page 1 — all default ON): `engine`, `charset`, `collation`,
+`auto_increment` (the table's current counter — the per-column
+`auto_increment` boolean flag is structural and always compared; the
+*value* is not). Never captured: row counts, table statistics, or
+anything else that isn't schema structure.
 
-### MongoDB — a service's `schema` body
+### MongoDB — one database's body (inside `databases.<name>`)
 
 Deliberately narrow — **collections and indexes only**. Document schema is
-never inferred or sampled (Mongo has no fixed schema to diff, and sampling
-documents from a customer's live data is out of scope for a schema tool).
+never inferred or sampled.
 
 ```json
 {
@@ -262,16 +264,14 @@ documents from a customer's live data is out of scope for a schema tool).
 Views (`"type": "view"`) always have an empty `indexes` list — MongoDB
 views have no storage of their own and can't hold indexes.
 
-### PostgreSQL — a service's `schema` body
+### PostgreSQL — one database's body (inside `databases.<name>`)
 
-The largest surface — internal schemas, tables (including partitioned
-tables), columns, indexes, constraints, views, materialized views,
-sequences, triggers, functions/procedures, and extensions. Note this is
-one level *inside* a service's `schema` — a service maps to one Postgres
-**database**, which can still contain multiple internal Postgres
-*schemas* (`public`, others); that's a real structural distinction Schema
-Diff preserves (object keys are `<internal_schema>.<object_name>`), unlike
-the physical database name, which never appears in a comparison key.
+The largest surface — internal Postgres schemas (`public`, others),
+tables (including partitioned tables), columns, indexes, constraints,
+views, materialized views, sequences, triggers, functions/procedures, and
+extensions. Postgres needs a separate connection per database (unlike
+MySQL/Mongo), so the extractor discovers the instance's databases via
+`pg_database`, then connects to each one individually.
 
 ```json
 {
@@ -320,31 +320,39 @@ the physical database name, which never appears in a comparison key.
 }
 ```
 
-**Captured but ignorable**: storage/tablespace metadata, ownership. **Never
-captured**: `reltuples`/`relpages`, VACUUM/ANALYZE timestamps, current
-sequence *values* (only the sequence *definition* is captured; `nextval()`
-position is data, not schema). Functions/procedures store both the full
-`definition` (for the Page 3 side-by-side view) and a `definition_hash`
-(sha256 of the normalized body) for fast equality checks.
+Note `"extensions"` sits alongside `"schemas"` **inside each database's
+body** — Postgres extensions are per-database, so with a Service spanning
+multiple databases, extensions are tracked per database too (comparison
+key: `<database>.extensions.<name>`).
+
+**Captured but ignorable**: storage/tablespace metadata, ownership.
+**Never captured**: `reltuples`/`relpages`, VACUUM/ANALYZE timestamps,
+current sequence *values*. Functions/procedures store both the full
+`definition` and a `definition_hash` for fast equality checks.
+
+## Comparison keys
+
+- MySQL / MongoDB: `<database_name>.<object_name>`.
+- PostgreSQL: `<database_name>.<schema_name>.<object_name>` (extensions:
+  `<database_name>.extensions.<name>`).
+
+The physical database name **is** part of the key here — deliberately, so
+a database's presence/absence across projects is itself a comparable,
+surfaced signal (see the Hierarchy section above for why this differs
+from an earlier revision of this module).
 
 ## Generating snapshots on a schedule — cron / systemd
-
-Since extraction is fully config-driven, scheduling it is just running the
-same command on a timer — regenerate the config once (it rarely changes)
-and point cron/systemd at it:
 
 ```bash
 # Nightly via cron (03:00, staggered from the app's own 03:00/03:15 cleanup jobs)
 30 3 * * * /usr/bin/python3 /opt/dba-tool/scripts/schema_diff/extract_mysql.py \
-    --config /etc/dba-tool/tata-production-mysql.json >> /var/log/schema_diff_extract.log 2>&1
+    --config /etc/dba-tool/tata-production-main-mysql.json >> /var/log/schema_diff_extract.log 2>&1
 ```
 
-A systemd timer works the same way — a oneshot service running the script
-with a `.timer` unit instead of cron. The credential in the config's
-`connection` should be **read-only** (`SELECT` on `information_schema`/
-`pg_catalog`, or Mongo's built-in read-only role) — the script never
-writes to the database being snapshotted. Prefer `password_file` over a
-plaintext `password` in a config file that will live on disk long-term.
+A systemd timer works the same way. The credential in the config's
+`connection` is whatever's on the tagged `Server` row — prefer
+`password_file` over a plaintext `password` in a config file that will
+live on disk long-term.
 
 ## Configuring the snapshot directory
 
@@ -353,7 +361,7 @@ plaintext `password` in a config file that will live on disk long-term.
 SNAPSHOT_STORE_PATH=/mnt/shared/snapshots   # default: <repo>/snapshots
 ```
 
-If the directory (or a project/environment/engine file within it) is
+If the directory (or a project/environment/engine/service combination) is
 missing, the Setup page shows it as unavailable rather than erroring —
 same "never crash on missing data" contract as the rest of this tool's
 check pattern.

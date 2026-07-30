@@ -6,16 +6,28 @@ credentials, role, etc.) that every future operational module (Health,
 Replication, Backup, Locks, ...) will read in order to connect to
 customer database servers remotely. No agents, no software on those
 servers - just rows here.
+
+Also the connection source for Schema Diff's Services: a Server can
+optionally be tagged with a Service (app/models/service.py) via
+Server.service_id, saying "this Server is the connection to use when
+extracting that Service's snapshot for this Server's project+environment".
+Schema Diff never gets its own credential storage — it reuses this
+module's existing encrypted-password handling entirely (see
+export_extraction_config() below).
 """
 
+import json
 import logging
 
 from flask_login import login_required
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, Response, flash, jsonify, redirect, render_template, request, url_for
 
+from app.auth import min_role_required
 from app.extensions import db
 from app.models.project import Project
 from app.models.server import DatabaseType, Environment, Server, ServerRole
+from app.models.service import Service
+from app.models.tool_user import ToolRole
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +57,17 @@ def _values_from_server(server: Server) -> dict:
         "notes": server.notes or "",
         "is_active": server.is_active,
         "pmm_node_name": server.pmm_node_name or "",
+        "service_id": server.service_id or "",
     }
+
+
+def _services_for_dropdown():
+    """Active services, for the optional "tag with a Service" dropdown on
+    the Server form — grouped by engine client-side isn't worth the extra
+    plumbing here, so each option's label just includes its engine."""
+    return Service.query.filter_by(is_active=True).order_by(
+        Service.engine.asc(), Service.display_order.asc(), Service.name.asc()
+    ).all()
 
 
 @servers_bp.route("/")
@@ -77,7 +99,7 @@ def create_server():
             return render_template(
                 "servers/form.html", server=None, form=form, projects=projects,
                 db_types=_enum_choices(DatabaseType), environments=_enum_choices(Environment),
-                roles=_enum_choices(ServerRole),
+                roles=_enum_choices(ServerRole), services=_services_for_dropdown(),
             )
 
         try:
@@ -97,6 +119,7 @@ def create_server():
                 notes=form.get("notes", "").strip() or None,
                 pmm_node_name=form.get("pmm_node_name", "").strip() or None,
                 is_docker=("is_docker" in request.form),
+                service_id=int(form["service_id"]) if form.get("service_id") else None,
             )
             server.password = form.get("password", "")
 
@@ -113,7 +136,7 @@ def create_server():
     return render_template(
         "servers/form.html", server=None, form={}, projects=projects,
         db_types=_enum_choices(DatabaseType), environments=_enum_choices(Environment),
-        roles=_enum_choices(ServerRole),
+        roles=_enum_choices(ServerRole), services=_services_for_dropdown(),
     )
 
 
@@ -133,7 +156,7 @@ def edit_server(server_id: int):
             return render_template(
                 "servers/form.html", server=server, form=form, projects=projects,
                 db_types=_enum_choices(DatabaseType), environments=_enum_choices(Environment),
-                roles=_enum_choices(ServerRole),
+                roles=_enum_choices(ServerRole), services=_services_for_dropdown(),
             )
 
         try:
@@ -153,6 +176,7 @@ def edit_server(server_id: int):
             server.pmm_node_name = form.get("pmm_node_name", "").strip() or None
             server.is_docker     = "is_docker" in request.form
             server.is_active = form.get("is_active") == "on"
+            server.service_id = int(form["service_id"]) if form.get("service_id") else None
 
             # Only re-encrypt if a new password was actually entered -
             # leaving it blank on edit keeps the existing stored password.
@@ -172,7 +196,7 @@ def edit_server(server_id: int):
     return render_template(
         "servers/form.html", server=server, form=_values_from_server(server), projects=projects,
         db_types=_enum_choices(DatabaseType), environments=_enum_choices(Environment),
-        roles=_enum_choices(ServerRole),
+        roles=_enum_choices(ServerRole), services=_services_for_dropdown(),
     )
 
 
@@ -198,6 +222,54 @@ def delete_server(server_id: int):
 def server_detail(server_id: int):
     server = Server.query.get_or_404(server_id)
     return render_template("servers/detail.html", server=server)
+
+
+@servers_bp.route("/<int:server_id>/export-schema-diff-config")
+@min_role_required(ToolRole.DBA)
+def export_schema_diff_config(server_id: int):
+    """
+    Downloadable extraction config JSON for scripts/schema_diff/extract_*.py
+    --config, generated from THIS Server's own connection info — only
+    meaningful once this Server is tagged with a Service (Server.service_id).
+    Includes the real decrypted password (unlike an earlier revision of
+    this feature): a Service now represents the exact same scope as a
+    Server (one whole instance), so reusing the same credential this
+    Server already stores for monitoring is the same connection, not a
+    privilege escalation — hence gating this at DBA+, since it's a real
+    credential leaving the system as a plain file.
+    """
+    server = Server.query.get_or_404(server_id)
+    if not server.service_id:
+        flash("This server isn't tagged with a Service yet — edit it and pick one first.", "danger")
+        return redirect(url_for("servers.list_servers"))
+
+    # Server.environment is a fixed lowercase enum (production/staging/
+    # development/dr); Schema Diff's environment is a free-form,
+    # case-sensitive folder name conventionally written like "Production"/
+    # "DR" — bridge the two with a sane display casing rather than writing
+    # a lowercase folder that won't match an existing "Production" one.
+    env_display = {"dr": "DR"}.get(server.environment.value, server.environment.value.capitalize())
+
+    config = {
+        "project": server.project.name,
+        "environment": env_display,
+        "engine": server.db_type.value,
+        "service": server.service.name,
+        "connection": {
+            "host": server.hostname or server.ip_address,
+            "port": server.port,
+            "user": server.username,
+            "password": server.password,
+            "password_file": None,
+            "connect_timeout": 10,
+        },
+        "out_dir": f"snapshots/{server.project.name}",
+        "options": {},
+    }
+    resp = Response(json.dumps(config, indent=2), mimetype="application/json")
+    filename = f"{server.project.name}-{env_display}-{server.service.name}.json".replace(" ", "_")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return resp
 
 
 @servers_bp.route("/<int:server_id>/detail/api")
@@ -280,4 +352,20 @@ def _validate_server_form(form) -> list[str]:
         ServerRole(form.get("role", ""))
     except ValueError:
         errors.append("A valid server role is required.")
+
+    service_id = form.get("service_id")
+    if service_id:
+        service = Service.query.get(service_id)
+        if not service:
+            errors.append("Unknown Service selected.")
+        else:
+            try:
+                if service.engine != DatabaseType(form.get("db_type", "")):
+                    errors.append(
+                        f"Service '{service.name}' is a {service.engine.value} service — "
+                        f"it can't be tagged on a {form.get('db_type', '?')} server."
+                    )
+            except ValueError:
+                pass  # db_type error already reported above
+
     return errors

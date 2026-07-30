@@ -5,25 +5,27 @@ Schema Diff — MySQL/MariaDB snapshot extractor.
 Standalone script — no Flask/app/SQLAlchemy import, runs wherever it has
 network access to the target database (the site itself, a jump host, a
 customer server, CI/CD, a scheduled task — anywhere), using a READ-ONLY
-credential. Fully configuration-driven: it never lists "every database on
-the server" — it only ever connects to the databases explicitly named in
-its config, one per logical Service (see app/models/service.py and
-docs/schema_diff_snapshots.md). Writes one JSON file per run:
+credential. A Service represents one whole MySQL instance — this script
+auto-discovers EVERY application database on it (excluding system
+schemas), it never requires naming individual databases up front. Writes
+one JSON file per environment, MERGING this run's Service entry into it
+rather than overwriting the whole file (a file can hold several Services,
+each independently extracted, possibly from different physical servers):
 
     <out-dir>/<environment>/mysql.json
 
 Usage:
-    python3 extract_mysql.py --config tata-production-mysql.json
+    python3 extract_mysql.py --config tata-production-main-mysql.json
 
-Generate that config from the app's Service Management > Project Database
-Mapping page ("Export Extraction Configuration"), or hand-write one — see
-docs/schema_diff_snapshots.md for the exact shape. Config shape:
+Generate that config from the app's Servers module ("Download extraction
+config", shown once a Server is tagged with a Service), or hand-write one
+— see docs/schema_diff_snapshots.md for the exact shape. Config shape:
 
     {
       "project": "Tata", "environment": "Production", "engine": "mysql",
+      "service": "Main MySQL",
       "connection": {"host": "...", "port": 3306, "user": "...",
                      "password": "..." | "password_file": "...", "connect_timeout": 10},
-      "services": [{"service": "Main MySQL", "database": "tatatel"}, ...],
       "out_dir": "/mnt/shared/snapshots/Tata"
     }
 
@@ -47,6 +49,7 @@ from datetime import datetime, timezone
 import pymysql
 
 ENGINE = "mysql"
+SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys"}
 
 
 def parse_args():
@@ -83,6 +86,13 @@ def connect(connection: dict):
         connect_timeout=int(connection.get("connect_timeout") or 10), read_timeout=60,
         cursorclass=pymysql.cursors.DictCursor,
     )
+
+
+def list_databases(cur):
+    """Every application database on this instance — system schemas are
+    never customer schema, always excluded; no other filtering."""
+    cur.execute("SHOW DATABASES")
+    return [r["Database"] for r in cur.fetchall() if r["Database"] not in SYSTEM_SCHEMAS]
 
 
 def extract_columns(cur, db, table):
@@ -182,10 +192,7 @@ def extract_table(cur, db, table_row):
 
 
 def extract_database(cur, db):
-    """Schema body for exactly one database — one logical Service maps to
-    exactly one of these (see module docstring); this function has no
-    idea what a "Service" is, it just extracts whatever database name
-    it's given."""
+    """Schema body for exactly one application database."""
     cur.execute(
         """
         SELECT t.table_name AS table_name, t.engine AS engine,
@@ -205,15 +212,37 @@ def extract_database(cur, db):
     return {"tables": tables}
 
 
+def merge_service_entry(out_path: str, service_entry: dict, project: str, environment: str):
+    """Load the existing file (if any) and replace/insert this run's
+    service entry, leaving every other Service's entry in the file
+    untouched — a file can hold several independently-extracted Services."""
+    existing = {"schema_version": "3.0", "engine": ENGINE, "project": project,
+                "environment": environment, "services": []}
+    if os.path.exists(out_path):
+        try:
+            with open(out_path) as f:
+                existing = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+    services = [s for s in existing.get("services", []) if s.get("service_name") != service_entry["service_name"]]
+    services.append(service_entry)
+    existing["services"] = services
+    existing["schema_version"] = "3.0"
+    existing["engine"] = ENGINE
+    existing["project"] = project
+    existing["environment"] = environment
+    return existing
+
+
 def main():
     args = parse_args()
     config = load_config(args)
 
     if config.get("engine") != ENGINE:
         raise ValueError(f"Config engine is '{config.get('engine')}', expected '{ENGINE}'")
-    services = config.get("services") or []
-    if not services:
-        raise ValueError("Config has no services — nothing to extract")
+    service_name = config.get("service")
+    if not service_name:
+        raise ValueError("Config is missing 'service'")
 
     started = datetime.now(timezone.utc)
     conn = connect(config["connection"])
@@ -221,36 +250,29 @@ def main():
         with conn.cursor() as cur:
             cur.execute("SELECT VERSION() AS v")
             server_version = cur.fetchone()["v"]
-            service_snapshots = []
-            for entry in services:
-                service_name, database_name = entry["service"], entry["database"]
-                schema = extract_database(cur, database_name)
-                service_snapshots.append({
-                    "service_name": service_name, "database_name": database_name, "schema": schema,
-                })
+            databases = {db: extract_database(cur, db) for db in list_databases(cur)}
     finally:
         conn.close()
 
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
-    snapshot = {
-        "schema_version": "2.0",
-        "engine": ENGINE,
-        "project": config["project"],
-        "environment": config["environment"],
+    service_entry = {
+        "service_name": service_name,
         "generated_at": started.isoformat(),
         "server_version": server_version,
         "generator": {"host": config["connection"]["host"], "duration_ms": duration_ms},
-        "services": service_snapshots,
+        "databases": databases,
     }
 
     out_dir = os.path.join(config["out_dir"], config["environment"])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "mysql.json")
+    snapshot = merge_service_entry(out_path, service_entry, config["project"], config["environment"])
+
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".mysql-", suffix=".json.tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(snapshot, f, indent=2, default=str)
     os.replace(tmp_path, out_path)
-    print(f"Wrote {out_path} ({len(service_snapshots)} service(s), {duration_ms}ms)")
+    print(f"Wrote {out_path} — service '{service_name}': {len(databases)} database(s), {duration_ms}ms")
 
 
 if __name__ == "__main__":
