@@ -174,3 +174,36 @@ def load_many(selections: list, engine: str) -> dict:
     """
     return {project_name: load_snapshot(project_name, environment, engine)
             for project_name, environment in selections}
+
+
+def load_service_schema(project_name: str, environment: str, engine: str, service_name: str):
+    """
+    Comparison is always scoped to one already-selected Service (see
+    app/modules/schema_diff/routes.py) — never a whole snapshot. Returns
+    (database_name, schema_body) for the entry in this snapshot's
+    "services" list whose service_name matches, or (None, {}) if the
+    snapshot is missing/unreadable or simply doesn't include this service
+    (e.g. this project hasn't been extracted with that service mapped
+    yet) — never raises; callers treat that exactly like "this project
+    has none of this service's objects", which the comparison engine
+    already renders as every object being "missing" from this project.
+    """
+    snapshot = load_snapshot(project_name, environment, engine)
+    if not snapshot:
+        return None, {}
+    for entry in snapshot.get("services") or []:
+        if entry.get("service_name") == service_name:
+            return entry.get("database_name"), (entry.get("schema") or {})
+    return None, {}
+
+
+def load_many_service_schemas(selections: list, engine: str, service_name: str) -> dict:
+    """
+    selections: [(project_name, environment), ...]. Returns
+    {project_name: (database_name, schema_body)} for a comparison run
+    scoped to one service.
+    """
+    return {
+        project_name: load_service_schema(project_name, environment, engine, service_name)
+        for project_name, environment in selections
+    }

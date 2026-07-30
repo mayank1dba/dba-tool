@@ -1,8 +1,20 @@
 """
-Schema Diff — engine-specific schema comparison across N projects (2..N),
-each contributing one snapshot at a per-project-chosen environment, reading
-only pre-generated JSON snapshots (see loader.py and
-docs/schema_diff_snapshots.md). Never connects to a customer database.
+Schema Diff — engine-specific schema comparison of ONE logical Service
+across N projects (2..N), each contributing one snapshot at a
+per-project-chosen environment, reading only pre-generated JSON snapshots
+(see loader.py and docs/schema_diff_snapshots.md). Never connects to a
+customer database.
+
+Comparison hierarchy is always: Database Engine -> Service -> Projects ->
+Environment -> Schema. Schema Diff compares by logical Service (see
+app/models/service.py, managed under Service Management), never by
+physical database name — the same Service can map to a differently-named
+database in every project (app/models/project_service_mapping.py), and
+that mapping is only ever consulted at extraction-config-export time (see
+app/modules/service_management/routes.py), never here: this module only
+ever reads already-generated snapshot files, whose "services" list already
+carries the resolved database_name alongside each service's schema body
+(see docs/schema_diff_snapshots.md for the exact shape).
 
 Project-scoped: the Project list always comes from the existing Project
 model (app/models/project.py) — the same table every other module uses —
@@ -22,11 +34,12 @@ same lesson learned from log_manual's job store.
 
 Routes:
   GET  /schema-diff/                                       - Setup page (Page 1)
-  GET  /schema-diff/api/environments                       - environments + default, for one project+engine
-  POST /schema-diff/api/compare                             - run an N-way comparison, returns {result_id}
-  GET  /schema-diff/api/results/<result_id>                  - full comparison result (Page 2)
-  GET  /schema-diff/api/results/<result_id>/object/<key>     - one object's detail rows (Page 3)
-  GET  /schema-diff/api/export/<result_id>                   - CSV/JSON export (?format=csv|json)
+  GET  /schema-diff/api/services                            - active services for one engine
+  GET  /schema-diff/api/environments                        - environments + default, for one project+engine
+  POST /schema-diff/api/compare                              - run an N-way comparison, returns {result_id}
+  GET  /schema-diff/api/results/<result_id>                   - full comparison result (Page 2)
+  GET  /schema-diff/api/results/<result_id>/object/<key>      - one object's detail rows (Page 3)
+  GET  /schema-diff/api/export/<result_id>                    - CSV/JSON export (?format=csv|json)
 """
 
 import csv
@@ -39,13 +52,14 @@ from flask import Blueprint, Response, jsonify, render_template, request
 from flask_login import login_required
 
 from app.models.project import Project
+from app.models.service import Service
 from app.modules.schema_diff.compare import DEFAULT_OPTIONS, build_detail_rows, compare_sites
 from app.modules.schema_diff.loader import (
     ENGINES,
     default_environment,
     environment_status,
     environments_for_engine,
-    load_many,
+    load_many_service_schemas,
     snapshot_root,
 )
 from app.modules.schema_diff.normalize import flatten
@@ -91,6 +105,20 @@ def index():
     return render_template("schema_diff/index.html", engines=ENGINES, projects=projects)
 
 
+@schema_diff_bp.route("/api/services")
+@login_required
+def api_services():
+    """Active services for one engine, in Service Management's display
+    order — populates the Setup page's Step 2 once an engine is picked."""
+    engine = request.args.get("engine", "")
+    if engine not in ENGINES:
+        return jsonify({"error": f"engine must be one of {ENGINES}"}), 400
+    services = Service.query.filter_by(engine=engine, is_active=True).order_by(
+        Service.display_order.asc(), Service.name.asc()
+    ).all()
+    return jsonify([{"id": s.id, "name": s.name, "description": s.description} for s in services])
+
+
 @schema_diff_bp.route("/api/environments")
 @login_required
 def api_environments():
@@ -116,6 +144,7 @@ def api_environments():
 def api_compare():
     data = request.get_json() or {}
     engine = data.get("engine")
+    service_id = data.get("service_id")
     raw_projects = data.get("projects") or []
     baseline_project_id = data.get("baseline_project_id")
     search_object = (data.get("search_object") or "").strip()
@@ -123,6 +152,13 @@ def api_compare():
 
     if engine not in ENGINES:
         return jsonify({"error": f"engine must be one of {ENGINES}"}), 400
+
+    service = Service.query.get(service_id)
+    if not service:
+        return jsonify({"error": f"Unknown service_id: {service_id}"}), 400
+    if service.engine.value != engine:
+        return jsonify({"error": f"Service '{service.name}' is a {service.engine.value} service, not {engine}"}), 400
+
     if len(raw_projects) < 2:
         return jsonify({"error": "Select at least 2 projects to compare"}), 400
 
@@ -149,14 +185,22 @@ def api_compare():
     baseline_name = entries[0]["project_name"]
 
     selections = [(e["project_name"], e["environment"]) for e in entries]
-    snaps = load_many(selections, engine)
-    flat = {name: flatten(engine, snap) for name, snap in snaps.items()}
+    per_project = load_many_service_schemas(selections, engine, service.name)
+    flat = {name: flatten(engine, schema) for name, (_db_name, schema) in per_project.items()}
     comparison = compare_sites(engine, baseline_name, flat, options, search_object)
+
+    # Attach the resolved physical database_name per project — display-only,
+    # never used for comparison (see module docstring).
+    for e in entries:
+        db_name, _schema = per_project[e["project_name"]]
+        e["database_name"] = db_name
 
     result_id = str(uuid.uuid4())[:8]
     result = {
         "id": result_id,
         "engine": engine,
+        "service_id": service.id,
+        "service_name": service.name,
         "baseline_project_id": baseline_project_id,
         "baseline_project_name": baseline_name,
         "projects": entries,
@@ -165,7 +209,8 @@ def api_compare():
         "generated_at": datetime.utcnow().isoformat(),
         "snapshot_status": [
             {**environment_status(e["project_name"], e["environment"], engine),
-             "project_id": e["project_id"], "project_name": e["project_name"]}
+             "project_id": e["project_id"], "project_name": e["project_name"],
+             "database_name": e["database_name"]}
             for e in entries
         ],
         **comparison,
@@ -204,10 +249,11 @@ def api_get_object_detail(result_id, object_key):
         })
 
     engine = result["engine"]
+    service_name = result["service_name"]
     by_name = {e["project_name"]: e["environment"] for e in result["projects"]}
     selections = [(name, by_name[name]) for name in all_sites]
-    snaps = load_many(selections, engine)
-    flat = {name: flatten(engine, snap) for name, snap in snaps.items()}
+    per_project = load_many_service_schemas(selections, engine, service_name)
+    flat = {name: flatten(engine, schema) for name, (_db_name, schema) in per_project.items()}
     sites_objs = {s: flat[s][object_key] for s in all_sites}
     rows = build_detail_rows(obj_summary["type"], sites_objs, result["options"])
     return jsonify({

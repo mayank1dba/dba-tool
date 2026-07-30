@@ -2,19 +2,27 @@
 """
 Schema Diff — PostgreSQL snapshot extractor.
 
-Standalone script — no Flask/app import. Captures schemas, tables
-(including partitioned tables), columns, indexes, constraints, views,
-materialized views, sequences, triggers, functions/procedures, and
-(optionally) extensions. Writes:
+Standalone script — no Flask/app/SQLAlchemy import. Captures schemas,
+tables (including partitioned tables), columns, indexes, constraints,
+views, materialized views, sequences, triggers, functions/procedures, and
+extensions. Fully configuration-driven: it only ever connects to the
+databases explicitly named in its config, one per logical Service (see
+app/models/service.py and docs/schema_diff_snapshots.md) — Postgres needs
+a separate connection per database (unlike MySQL/Mongo), so one connection
+is opened and closed per service. Writes:
 
-    <out-dir>/<site>/postgres.json
-
-See docs/schema_diff_snapshots.md for the full JSON shape.
+    <out-dir>/<environment>/postgres.json
 
 Usage:
-    python3 extract_postgres.py --site Production --host db1.prod.internal \\
-        --dbname shop --user snapshot_ro --password-file /etc/dba-tool/prod.pass \\
-        --out-dir /mnt/shared/snapshots
+    python3 extract_postgres.py --config tata-production-postgres.json
+
+Generate that config from the app's Service Management > Project Database
+Mapping page ("Export Extraction Configuration"), or hand-write one — see
+docs/schema_diff_snapshots.md for the exact shape.
+
+Config loading is isolated in load_config() below — the only seam this
+script has to a configuration source; see extract_mysql.py's module
+docstring for why that's structured this way.
 
 Requires: psycopg2-binary (already in requirements.txt)
 """
@@ -30,44 +38,47 @@ from datetime import datetime, timezone
 import psycopg2
 
 SYSTEM_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
+ENGINE = "postgresql"
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--site", required=True)
-    p.add_argument("--host", required=True)
-    p.add_argument("--port", type=int, default=5432)
-    p.add_argument("--dbname", required=True, help="Database to introspect (PG schemas live inside one database)")
-    p.add_argument("--user", required=True)
-    p.add_argument("--password", default=None)
-    p.add_argument("--password-file", default=None)
-    p.add_argument("--schemas", default=None,
-                   help="Comma-separated list of schemas to snapshot (default: all non-system)")
-    p.add_argument("--include-extensions", action="store_true", default=True)
-    p.add_argument("--out-dir", required=True)
-    p.add_argument("--connect-timeout", type=int, default=10)
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", required=True, help="Path to the extraction config JSON")
+    p.add_argument("--out-dir", default=None, help="Override the config's out_dir")
     return p.parse_args()
 
 
-def resolve_password(args):
-    if args.password_file:
-        with open(args.password_file) as f:
+def load_config_from_file(path: str) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def load_config(args) -> dict:
+    """The one seam to a configuration source — see module docstring."""
+    config = load_config_from_file(args.config)
+    if args.out_dir:
+        config["out_dir"] = args.out_dir
+    return config
+
+
+def resolve_password(connection: dict) -> str:
+    if connection.get("password_file"):
+        with open(connection["password_file"]) as f:
             return f.read().strip()
-    return args.password or ""
+    return connection.get("password") or ""
 
 
-def connect(args):
+def connect(connection: dict, dbname: str):
     conn = psycopg2.connect(
-        host=args.host, port=args.port, dbname=args.dbname, user=args.user,
-        password=resolve_password(args), connect_timeout=args.connect_timeout,
+        host=connection["host"], port=int(connection.get("port") or 5432), dbname=dbname,
+        user=connection["user"], password=resolve_password(connection),
+        connect_timeout=int(connection.get("connect_timeout") or 10),
     )
     conn.autocommit = True
     return conn
 
 
-def list_schemas(cur, only):
-    if only:
-        return [s.strip() for s in only.split(",") if s.strip()]
+def list_schemas(cur):
     cur.execute("SELECT schema_name FROM information_schema.schemata "
                 "WHERE schema_name NOT IN %s AND schema_name NOT LIKE 'pg_temp%%'",
                 (tuple(SYSTEM_SCHEMAS),))
@@ -252,7 +263,7 @@ def extract_sequences(cur, schema):
     )
     sequences = {}
     for name, start, incr, mn, mx, cyc in cur.fetchall():
-        cur.execute(f'SELECT cache_size FROM pg_sequences WHERE schemaname=%s AND sequencename=%s',
+        cur.execute('SELECT cache_size FROM pg_sequences WHERE schemaname=%s AND sequencename=%s',
                     (schema, name))
         cache_row = cur.fetchone()
         sequences[name] = {
@@ -322,51 +333,72 @@ def extract_extensions(cur):
     return {name: {"version": version} for name, version in cur.fetchall()}
 
 
-def extract_schema(cur, schema):
-    return {
-        "tables": extract_tables(cur, schema),
-        "views": extract_views(cur, schema, materialized=False),
-        "materialized_views": extract_views(cur, schema, materialized=True),
-        "sequences": extract_sequences(cur, schema),
-        "triggers": extract_triggers(cur, schema),
-        "functions": extract_routines(cur, schema, "FUNCTION"),
-        "procedures": extract_routines(cur, schema, "PROCEDURE"),
-    }
+def extract_database(conn):
+    """Schema body for exactly one database (the connection is already
+    scoped to it) — one logical Service maps to exactly one of these (see
+    module docstring)."""
+    with conn.cursor() as cur:
+        schemas = {s: {
+            "tables": extract_tables(cur, s),
+            "views": extract_views(cur, s, materialized=False),
+            "materialized_views": extract_views(cur, s, materialized=True),
+            "sequences": extract_sequences(cur, s),
+            "triggers": extract_triggers(cur, s),
+            "functions": extract_routines(cur, s, "FUNCTION"),
+            "procedures": extract_routines(cur, s, "PROCEDURE"),
+        } for s in list_schemas(cur)}
+        extensions = extract_extensions(cur)
+    return {"schemas": schemas, "extensions": extensions}
 
 
 def main():
     args = parse_args()
+    config = load_config(args)
+
+    if config.get("engine") != ENGINE:
+        raise ValueError(f"Config engine is '{config.get('engine')}', expected '{ENGINE}'")
+    services = config.get("services") or []
+    if not services:
+        raise ValueError("Config has no services — nothing to extract")
+
     started = datetime.now(timezone.utc)
-    conn = connect(args)
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SHOW server_version")
-            server_version = cur.fetchone()[0]
-            schemas = {s: extract_schema(cur, s) for s in list_schemas(cur, args.schemas)}
-            extensions = extract_extensions(cur) if args.include_extensions else {}
-    finally:
-        conn.close()
+    server_version = None
+    service_snapshots = []
+    # Postgres needs a separate connection per database, unlike MySQL/Mongo.
+    for entry in services:
+        service_name, database_name = entry["service"], entry["database"]
+        conn = connect(config["connection"], database_name)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SHOW server_version")
+                server_version = cur.fetchone()[0]
+            schema = extract_database(conn)
+        finally:
+            conn.close()
+        service_snapshots.append({
+            "service_name": service_name, "database_name": database_name, "schema": schema,
+        })
 
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
     snapshot = {
-        "schema_version": "1.0",
-        "engine": "postgresql",
-        "site": args.site,
+        "schema_version": "2.0",
+        "engine": ENGINE,
+        "project": config["project"],
+        "environment": config["environment"],
         "generated_at": started.isoformat(),
         "server_version": server_version,
-        "generator": {"host": args.host, "duration_ms": duration_ms},
-        "schemas": schemas,
-        "extensions": extensions,
+        "generator": {"host": config["connection"]["host"], "duration_ms": duration_ms},
+        "services": service_snapshots,
     }
 
-    out_dir = os.path.join(args.out_dir, args.site)
+    out_dir = os.path.join(config["out_dir"], config["environment"])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "postgres.json")
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".postgres-", suffix=".json.tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(snapshot, f, indent=2, default=str)
     os.replace(tmp_path, out_path)
-    print(f"Wrote {out_path} ({len(schemas)} schema(s), {duration_ms}ms)")
+    print(f"Wrote {out_path} ({len(service_snapshots)} service(s), {duration_ms}ms)")
 
 
 if __name__ == "__main__":

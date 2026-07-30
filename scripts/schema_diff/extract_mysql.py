@@ -2,19 +2,37 @@
 """
 Schema Diff — MySQL/MariaDB snapshot extractor.
 
-Standalone script — no Flask/app import, runs wherever it has network
-access to the target database (the site itself, a jump host, etc.), using
-a READ-ONLY credential. Writes one JSON file per run:
+Standalone script — no Flask/app/SQLAlchemy import, runs wherever it has
+network access to the target database (the site itself, a jump host, a
+customer server, CI/CD, a scheduled task — anywhere), using a READ-ONLY
+credential. Fully configuration-driven: it never lists "every database on
+the server" — it only ever connects to the databases explicitly named in
+its config, one per logical Service (see app/models/service.py and
+docs/schema_diff_snapshots.md). Writes one JSON file per run:
 
-    <out-dir>/<site>/mysql.json
-
-See docs/schema_diff_snapshots.md for the full JSON shape and for
-scheduling this via cron/systemd.
+    <out-dir>/<environment>/mysql.json
 
 Usage:
-    python3 extract_mysql.py --site Production --host db1.prod.internal \\
-        --user snapshot_ro --password-file /etc/dba-tool/prod.pass \\
-        --out-dir /mnt/shared/snapshots
+    python3 extract_mysql.py --config tata-production-mysql.json
+
+Generate that config from the app's Service Management > Project Database
+Mapping page ("Export Extraction Configuration"), or hand-write one — see
+docs/schema_diff_snapshots.md for the exact shape. Config shape:
+
+    {
+      "project": "Tata", "environment": "Production", "engine": "mysql",
+      "connection": {"host": "...", "port": 3306, "user": "...",
+                     "password": "..." | "password_file": "...", "connect_timeout": 10},
+      "services": [{"service": "Main MySQL", "database": "tatatel"}, ...],
+      "out_dir": "/mnt/shared/snapshots/Tata"
+    }
+
+Config loading is isolated in load_config() below — the only seam this
+script has to a configuration source. Today that's a local JSON file;
+adding a REST API, an agent, or plain CLI flags as alternative sources
+later only means adding another load_config_from_*() function and a
+dispatch in load_config(), never touching the extraction functions below
+it, which only ever see a plain config dict.
 
 Requires: pymysql (already in requirements.txt)
 """
@@ -28,45 +46,43 @@ from datetime import datetime, timezone
 
 import pymysql
 
-# Schemas that are never customer schema — always excluded.
-SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys"}
+ENGINE = "mysql"
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--site", required=True, help="Site name — becomes the snapshot subdirectory")
-    p.add_argument("--host", required=True)
-    p.add_argument("--port", type=int, default=3306)
-    p.add_argument("--user", required=True)
-    p.add_argument("--password", default=None, help="Plaintext password (prefer --password-file)")
-    p.add_argument("--password-file", default=None, help="File containing just the password")
-    p.add_argument("--databases", default=None,
-                   help="Comma-separated list of databases to snapshot (default: all non-system)")
-    p.add_argument("--out-dir", required=True, help="Snapshot root directory (SNAPSHOT_STORE_PATH)")
-    p.add_argument("--connect-timeout", type=int, default=10)
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", required=True, help="Path to the extraction config JSON")
+    p.add_argument("--out-dir", default=None, help="Override the config's out_dir")
     return p.parse_args()
 
 
-def resolve_password(args):
-    if args.password_file:
-        with open(args.password_file) as f:
+def load_config_from_file(path: str) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def load_config(args) -> dict:
+    """The one seam to a configuration source — see module docstring."""
+    config = load_config_from_file(args.config)
+    if args.out_dir:
+        config["out_dir"] = args.out_dir
+    return config
+
+
+def resolve_password(connection: dict) -> str:
+    if connection.get("password_file"):
+        with open(connection["password_file"]) as f:
             return f.read().strip()
-    return args.password or ""
+    return connection.get("password") or ""
 
 
-def connect(args):
+def connect(connection: dict):
     return pymysql.connect(
-        host=args.host, port=args.port, user=args.user, password=resolve_password(args),
-        connect_timeout=args.connect_timeout, read_timeout=60,
+        host=connection["host"], port=int(connection.get("port") or 3306),
+        user=connection["user"], password=resolve_password(connection),
+        connect_timeout=int(connection.get("connect_timeout") or 10), read_timeout=60,
         cursorclass=pymysql.cursors.DictCursor,
     )
-
-
-def list_databases(cur, only):
-    if only:
-        return [d.strip() for d in only.split(",") if d.strip()]
-    cur.execute("SHOW DATABASES")
-    return [r["Database"] for r in cur.fetchall() if r["Database"] not in SYSTEM_SCHEMAS]
 
 
 def extract_columns(cur, db, table):
@@ -166,6 +182,10 @@ def extract_table(cur, db, table_row):
 
 
 def extract_database(cur, db):
+    """Schema body for exactly one database — one logical Service maps to
+    exactly one of these (see module docstring); this function has no
+    idea what a "Service" is, it just extracts whatever database name
+    it's given."""
     cur.execute(
         """
         SELECT t.table_name AS table_name, t.engine AS engine,
@@ -187,35 +207,50 @@ def extract_database(cur, db):
 
 def main():
     args = parse_args()
+    config = load_config(args)
+
+    if config.get("engine") != ENGINE:
+        raise ValueError(f"Config engine is '{config.get('engine')}', expected '{ENGINE}'")
+    services = config.get("services") or []
+    if not services:
+        raise ValueError("Config has no services — nothing to extract")
+
     started = datetime.now(timezone.utc)
-    conn = connect(args)
+    conn = connect(config["connection"])
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT VERSION() AS v")
             server_version = cur.fetchone()["v"]
-            databases = {db: extract_database(cur, db) for db in list_databases(cur, args.databases)}
+            service_snapshots = []
+            for entry in services:
+                service_name, database_name = entry["service"], entry["database"]
+                schema = extract_database(cur, database_name)
+                service_snapshots.append({
+                    "service_name": service_name, "database_name": database_name, "schema": schema,
+                })
     finally:
         conn.close()
 
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
     snapshot = {
-        "schema_version": "1.0",
-        "engine": "mysql",
-        "site": args.site,
+        "schema_version": "2.0",
+        "engine": ENGINE,
+        "project": config["project"],
+        "environment": config["environment"],
         "generated_at": started.isoformat(),
         "server_version": server_version,
-        "generator": {"host": args.host, "duration_ms": duration_ms},
-        "databases": databases,
+        "generator": {"host": config["connection"]["host"], "duration_ms": duration_ms},
+        "services": service_snapshots,
     }
 
-    out_dir = os.path.join(args.out_dir, args.site)
+    out_dir = os.path.join(config["out_dir"], config["environment"])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "mysql.json")
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".mysql-", suffix=".json.tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(snapshot, f, indent=2, default=str)
     os.replace(tmp_path, out_path)
-    print(f"Wrote {out_path} ({len(databases)} database(s), {duration_ms}ms)")
+    print(f"Wrote {out_path} ({len(service_snapshots)} service(s), {duration_ms}ms)")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Service Management — DBA Ops Tool{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <div class="dba-page-title">Service Management</div>
+        <div class="dba-page-sub">Logical services per engine — Schema Diff compares by Service, never by physical database name. <a href="{{ url_for('service_management.mapping_page') }}">Manage project mappings →</a></div>
+    </div>
+    {% if current_user.role.value == "admin" %}
+    <a href="{{ url_for('service_management.new_service') }}" class="btn btn-primary btn-sm d-flex align-items-center gap-1">
+        <i class="ti ti-plus" aria-hidden="true"></i> Add service
+    </a>
+    {% endif %}
+</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for cat, msg in messages %}
+<div class="alert alert-{{ cat }} alert-dismissible fade show mb-3" role="alert">
+    {{ msg }}<button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+</div>
+{% endfor %}
+{% endwith %}
+
+{% for eng in engines %}
+<div class="dba-metric-card mb-3" style="padding:0;overflow:hidden">
+    <div class="d-flex align-items-center justify-content-between" style="padding:10px 16px;border-bottom:1px solid var(--dba-border)">
+        <div class="dba-section-label mb-0">{{ engine_labels.get(eng.value, eng.value) }}</div>
+        <span style="font-size:11px;color:var(--dba-text-4)">{{ by_engine.get(eng.value, [])|length }} service(s)</span>
+    </div>
+    <table class="table table-hover align-middle mb-0" style="font-size:12px">
+        <thead>
+            <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+                <th style="padding-left:16px">Service</th>
+                <th>Description</th>
+                <th>Order</th>
+                <th>Status</th>
+                <th class="text-end" style="padding-right:16px">Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for s in by_engine.get(eng.value, []) %}
+            <tr>
+                <td style="padding-left:16px;font-weight:500">{{ s.name }}</td>
+                <td style="color:var(--dba-text-4)">{{ s.description or "—" }}</td>
+                <td>{{ s.display_order }}</td>
+                <td>
+                    {% if s.is_active %}
+                    <span style="display:flex;align-items:center;gap:5px;font-size:11px">
+                        <span style="width:7px;height:7px;border-radius:50%;background:var(--dba-green);flex-shrink:0"></span>Active
+                    </span>
+                    {% else %}
+                    <span style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dba-text-4)">
+                        <span style="width:7px;height:7px;border-radius:50%;background:var(--dba-text-4);flex-shrink:0"></span>Inactive
+                    </span>
+                    {% endif %}
+                </td>
+                <td class="text-end" style="padding-right:16px">
+                    {% if current_user.role.value == "admin" %}
+                    <form action="{{ url_for('service_management.toggle_service', service_id=s.id) }}" method="post" class="d-inline">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2" title="{{ 'Disable' if s.is_active else 'Enable' }}">
+                            <i class="ti {{ 'ti-eye-off' if s.is_active else 'ti-eye' }}" style="font-size:12px" aria-hidden="true"></i>
+                        </button>
+                    </form>
+                    <a href="{{ url_for('service_management.edit_service', service_id=s.id) }}"
+                       class="btn btn-sm btn-outline-secondary py-0 px-2" title="Edit">
+                        <i class="ti ti-pencil" style="font-size:12px" aria-hidden="true"></i>
+                    </a>
+                    <form action="{{ url_for('service_management.delete_service', service_id=s.id) }}" method="post" class="d-inline"
+                          onsubmit="return confirm('Delete service {{ s.name }}? Any project mappings for it will also be removed.');">
+                        <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete">
+                            <i class="ti ti-trash" style="font-size:12px" aria-hidden="true"></i>
+                        </button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="text-center py-3" style="color:var(--dba-text-4)">No {{ engine_labels.get(eng.value, eng.value) }} services yet.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endfor %}
+{% endblock %}

@@ -39,7 +39,10 @@ def create_app(config_name: str | None = None) -> Flask:
         from app.models.project import Project
         from app.models.server import Server
         from app.models.tool_user import ToolUser
-        return {"db": db, "Project": Project, "Server": Server, "ToolUser": ToolUser}
+        from app.models.service import Service
+        from app.models.project_service_mapping import ProjectServiceMapping
+        return {"db": db, "Project": Project, "Server": Server, "ToolUser": ToolUser,
+                "Service": Service, "ProjectServiceMapping": ProjectServiceMapping}
 
     app.logger.info("DBA Operations Tool started in '%s' mode", app.config.get("ENV_NAME"))
 
@@ -90,6 +93,7 @@ def _register_blueprints(app: Flask) -> None:
     from app.modules.admin.routes       import admin_bp
     from app.modules.settings.routes    import settings_bp
     from app.modules.schema_diff.routes import schema_diff_bp
+    from app.modules.service_management.routes import service_management_bp
 
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(health_bp,       url_prefix="/health")
@@ -107,6 +111,7 @@ def _register_blueprints(app: Flask) -> None:
     app.register_blueprint(admin_bp)
     app.register_blueprint(settings_bp,     url_prefix="/settings")
     app.register_blueprint(schema_diff_bp,  url_prefix="/schema-diff")
+    app.register_blueprint(service_management_bp, url_prefix="/service-management")
 
 
 def _register_error_handlers(app: Flask) -> None:

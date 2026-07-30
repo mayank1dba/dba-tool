@@ -2,18 +2,26 @@
 """
 Schema Diff — MongoDB snapshot extractor.
 
-Standalone script — no Flask/app import. Captures ONLY collections and
-their indexes — deliberately never document schema, sampled documents, or
-BSON field structure (Mongo has no fixed schema to diff). Writes:
+Standalone script — no Flask/app/SQLAlchemy import. Captures ONLY
+collections and their indexes — deliberately never document schema,
+sampled documents, or BSON field structure (Mongo has no fixed schema to
+diff). Fully configuration-driven: it never lists "every database on the
+server" — it only ever connects to the databases explicitly named in its
+config, one per logical Service (see app/models/service.py and
+docs/schema_diff_snapshots.md). Writes:
 
-    <out-dir>/<site>/mongo.json
-
-See docs/schema_diff_snapshots.md for the full JSON shape.
+    <out-dir>/<environment>/mongo.json
 
 Usage:
-    python3 extract_mongo.py --site Production --host db1.prod.internal \\
-        --user snapshot_ro --password-file /etc/dba-tool/prod.pass \\
-        --out-dir /mnt/shared/snapshots
+    python3 extract_mongo.py --config tata-production-mongo.json
+
+Generate that config from the app's Service Management > Project Database
+Mapping page ("Export Extraction Configuration"), or hand-write one — see
+docs/schema_diff_snapshots.md for the exact shape.
+
+Config loading is isolated in load_config() below — the only seam this
+script has to a configuration source; see extract_mysql.py's module
+docstring for why that's structured this way.
 
 Requires: pymongo (already in requirements.txt)
 """
@@ -27,37 +35,42 @@ from datetime import datetime, timezone
 
 from pymongo import MongoClient
 
-SYSTEM_DBS = {"admin", "local", "config"}
+ENGINE = "mongodb"
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--site", required=True)
-    p.add_argument("--host", required=True)
-    p.add_argument("--port", type=int, default=27017)
-    p.add_argument("--user", default=None)
-    p.add_argument("--password", default=None)
-    p.add_argument("--password-file", default=None)
-    p.add_argument("--databases", default=None,
-                   help="Comma-separated list of databases to snapshot (default: all non-system)")
-    p.add_argument("--out-dir", required=True)
-    p.add_argument("--connect-timeout", type=int, default=10)
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", required=True, help="Path to the extraction config JSON")
+    p.add_argument("--out-dir", default=None, help="Override the config's out_dir")
     return p.parse_args()
 
 
-def resolve_password(args):
-    if args.password_file:
-        with open(args.password_file) as f:
+def load_config_from_file(path: str) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def load_config(args) -> dict:
+    """The one seam to a configuration source — see module docstring."""
+    config = load_config_from_file(args.config)
+    if args.out_dir:
+        config["out_dir"] = args.out_dir
+    return config
+
+
+def resolve_password(connection: dict):
+    if connection.get("password_file"):
+        with open(connection["password_file"]) as f:
             return f.read().strip()
-    return args.password
+    return connection.get("password")
 
 
-def connect(args):
+def connect(connection: dict):
     return MongoClient(
-        host=args.host, port=args.port,
-        username=args.user or None, password=resolve_password(args) or None,
-        serverSelectionTimeoutMS=args.connect_timeout * 1000,
-        connectTimeoutMS=args.connect_timeout * 1000,
+        host=connection["host"], port=int(connection.get("port") or 27017),
+        username=connection.get("user") or None, password=resolve_password(connection) or None,
+        serverSelectionTimeoutMS=int(connection.get("connect_timeout") or 10) * 1000,
+        connectTimeoutMS=int(connection.get("connect_timeout") or 10) * 1000,
         directConnection=True,
     )
 
@@ -77,6 +90,10 @@ def extract_indexes(coll):
 
 
 def extract_database(db):
+    """Schema body for exactly one database — one logical Service maps to
+    exactly one of these (see module docstring); this function has no
+    idea what a "Service" is, it just extracts whatever database it's
+    given a handle to."""
     collections = {}
     for info in db.list_collections():
         name = info["name"]
@@ -94,37 +111,48 @@ def extract_database(db):
 
 def main():
     args = parse_args()
+    config = load_config(args)
+
+    if config.get("engine") != ENGINE:
+        raise ValueError(f"Config engine is '{config.get('engine')}', expected '{ENGINE}'")
+    services = config.get("services") or []
+    if not services:
+        raise ValueError("Config has no services — nothing to extract")
+
     started = datetime.now(timezone.utc)
-    client = connect(args)
+    client = connect(config["connection"])
     try:
         server_version = client.server_info().get("version")
-        if args.databases:
-            db_names = [d.strip() for d in args.databases.split(",") if d.strip()]
-        else:
-            db_names = [d for d in client.list_database_names() if d not in SYSTEM_DBS]
-        databases = {name: extract_database(client[name]) for name in db_names}
+        service_snapshots = []
+        for entry in services:
+            service_name, database_name = entry["service"], entry["database"]
+            schema = extract_database(client[database_name])
+            service_snapshots.append({
+                "service_name": service_name, "database_name": database_name, "schema": schema,
+            })
     finally:
         client.close()
 
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
     snapshot = {
-        "schema_version": "1.0",
-        "engine": "mongodb",
-        "site": args.site,
+        "schema_version": "2.0",
+        "engine": ENGINE,
+        "project": config["project"],
+        "environment": config["environment"],
         "generated_at": started.isoformat(),
         "server_version": server_version,
-        "generator": {"host": args.host, "duration_ms": duration_ms},
-        "databases": databases,
+        "generator": {"host": config["connection"]["host"], "duration_ms": duration_ms},
+        "services": service_snapshots,
     }
 
-    out_dir = os.path.join(args.out_dir, args.site)
+    out_dir = os.path.join(config["out_dir"], config["environment"])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "mongo.json")
     fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=".mongo-", suffix=".json.tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(snapshot, f, indent=2, default=str)
     os.replace(tmp_path, out_path)
-    print(f"Wrote {out_path} ({len(databases)} database(s), {duration_ms}ms)")
+    print(f"Wrote {out_path} ({len(service_snapshots)} service(s), {duration_ms}ms)")
 
 
 if __name__ == "__main__":

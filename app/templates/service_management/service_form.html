@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if action == 'edit' else 'Add' }} Service — DBA Ops Tool{% endblock %}
+{% block content %}
+<div class="dba-page-title">{{ 'Edit' if action == 'edit' else 'Add' }} Service</div>
+<div class="dba-page-sub mb-3">Logical services never carry a physical database name themselves — that's set per-project on the <a href="{{ url_for('service_management.mapping_page') }}">mapping page</a>.</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for cat, msg in messages %}
+<div class="alert alert-{{ cat }} alert-dismissible fade show mb-3" role="alert">
+    {{ msg }}<button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+</div>
+{% endfor %}
+{% endwith %}
+
+<div class="dba-metric-card" style="max-width:520px">
+    <form method="post">
+        <div class="mb-3">
+            <label class="form-label" style="font-size:12px">Service name</label>
+            <input type="text" name="name" class="form-control form-control-sm"
+                   value="{{ form.get('name', service.name if service else '') }}" required>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" style="font-size:12px">Database engine</label>
+            <select name="engine" class="form-select form-select-sm" {{ 'disabled' if action == 'edit' else '' }}>
+                {% for eng in engines %}
+                <option value="{{ eng.value }}"
+                    {% if form.get('engine', service.engine.value if service else '') == eng.value %}selected{% endif %}>
+                    {{ engine_labels.get(eng.value, eng.value) }}
+                </option>
+                {% endfor %}
+            </select>
+            {% if action == 'edit' %}
+            <input type="hidden" name="engine" value="{{ service.engine.value }}">
+            <div style="font-size:11px;color:var(--dba-text-4);margin-top:4px">Engine can't be changed after creation — create a new service instead.</div>
+            {% endif %}
+        </div>
+        <div class="mb-3">
+            <label class="form-label" style="font-size:12px">Description (optional)</label>
+            <input type="text" name="description" class="form-control form-control-sm"
+                   value="{{ form.get('description', service.description if service else '') }}">
+        </div>
+        <div class="mb-3">
+            <label class="form-label" style="font-size:12px">Display order</label>
+            <input type="number" name="display_order" class="form-control form-control-sm"
+                   value="{{ form.get('display_order', service.display_order if service else 0) }}">
+        </div>
+        <div class="mb-3 form-check">
+            <input type="checkbox" name="is_active" class="form-check-input" id="is_active"
+                   {% if (service.is_active if service else True) %}checked{% endif %}>
+            <label class="form-check-label" for="is_active" style="font-size:12px">Active</label>
+        </div>
+        <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-primary btn-sm">{{ 'Save changes' if action == 'edit' else 'Create service' }}</button>
+            <a href="{{ url_for('service_management.list_services') }}" class="btn btn-outline-secondary btn-sm">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

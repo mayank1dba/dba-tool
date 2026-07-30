@@ -81,6 +81,10 @@
            class="dba-side-link {% if request.blueprint == 'schema_diff' %}active{% endif %}">
             <i class="ti ti-git-compare" aria-hidden="true"></i>Schema Diff
         </a>
+        <a href="{{ url_for('service_management.list_services') }}"
+           class="dba-side-link {% if request.blueprint == 'service_management' %}active{% endif %}">
+            <i class="ti ti-list-details" aria-hidden="true"></i>Service Management
+        </a>
         <span class="dba-side-link disabled"><i class="ti ti-device-floppy" aria-hidden="true"></i>Backup</span>
         <a href="{{ url_for('users.index') }}"
            class="dba-side-link {% if request.blueprint == 'users' %}active{% endif %}">

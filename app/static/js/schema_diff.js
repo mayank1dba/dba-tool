@@ -1,12 +1,14 @@
 /**
  * Schema Diff — frontend JS for all 3 pages.
- * Page 1 (Setup): Engine -> Projects (multi-select, >=2) with a per-project
- * environment picker -> Baseline project -> Options+Run
+ * Page 1 (Setup): Engine -> Service -> Projects (multi-select, >=2) with a
+ * per-project environment picker -> Baseline project -> Options+Run
  * -> POST /api/compare -> Page 2 (Summary) -> click a row ->
  * GET .../object/<key> -> Page 3 (Detail, N-way matrix).
  */
 
 let sdEngine = null;
+let sdServiceId = null;
+let sdServiceName = null;
 let sdSelectedProjects = {};   // {project_id: {name, environment, environments: [...], default: ...}}
 let sdBaselineProjectId = null;
 let sdCurrentResult = null;    // full /api/results/<id> payload (Page 2 state)
@@ -31,6 +33,10 @@ function sdSelectEngine(engine, btn) {
     document.querySelectorAll(".sd-engine-btn").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
 
+    sdServiceId = null;
+    sdServiceName = null;
+    sdLoadServices(engine);
+
     // Environments are per-engine, so every already-checked project needs
     // its picker reloaded against the newly chosen engine.
     Object.keys(sdSelectedProjects).forEach(projectId => {
@@ -38,6 +44,45 @@ function sdSelectEngine(engine, btn) {
         if (row) sdLoadProjectEnvironments(projectId, row.querySelector(".sd-project-env"));
     });
     sdRefreshStatusSection();
+    sdUpdateRunButtonState();
+}
+
+// ── Page 1, step 2: service selection ────────────────────────────────────
+function sdLoadServices(engine) {
+    const placeholder = document.getElementById("sd-service-placeholder");
+    const list = document.getElementById("sd-service-list");
+    placeholder.textContent = "Loading…";
+    placeholder.style.display = "block";
+    list.style.display = "none";
+    list.innerHTML = "";
+
+    fetch(`/schema-diff/api/services?engine=${engine}`)
+        .then(r => r.json())
+        .then(services => {
+            if (!services.length) {
+                placeholder.textContent = `No active ${SD_ENGINE_LABEL[engine] || engine} services — add one in Service Management first.`;
+                placeholder.style.display = "block";
+                list.style.display = "none";
+                return;
+            }
+            placeholder.style.display = "none";
+            list.style.display = "flex";
+            list.innerHTML = services.map(s => `
+                <button type="button" class="btn btn-outline-secondary btn-sm text-start sd-service-btn"
+                        data-service-id="${s.id}" data-service-name="${s.name.replace(/"/g, '&quot;')}"
+                        onclick="sdSelectService(${s.id}, '${s.name.replace(/'/g, "\\'")}', this)"
+                        title="${s.description || ''}">
+                    ${s.name}
+                </button>`).join("");
+        });
+}
+
+function sdSelectService(serviceId, serviceName, btn) {
+    sdServiceId = serviceId;
+    sdServiceName = serviceName;
+    document.querySelectorAll(".sd-service-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    sdUpdateRunButtonState();
 }
 
 // ── Page 1, step 2: project multi-select + per-project environment ──────
@@ -170,9 +215,10 @@ function sdStatusRowsHtml(entries) {
     return entries.map(s => {
         const [color, label] = sdFreshnessColorLabel(s);
         const label2 = s.project_name ? `${s.project_name} (${s.environment})` : s.environment;
+        const dbLabel = s.database_name ? ` → <code>${s.database_name}</code>` : "";
         return `<div class="sd-status-row">
             <span class="sd-status-dot" style="background:${color}"></span>
-            <span style="font-weight:500;min-width:160px">${label2}</span>
+            <span style="font-weight:500;min-width:160px">${label2}${dbLabel}</span>
             <span style="color:${color};flex:1">${label}${s.error ? ' — ' + s.error : ''}</span>
             <span style="color:var(--dba-text-4);font-size:10px">${s.server_version || ''}</span>
         </div>`;
@@ -190,7 +236,7 @@ function sdFreshnessColorLabel(s) {
 // ── Page 1, step 4: run ────────────────────────────────────────────────
 function sdUpdateRunButtonState() {
     const ids = Object.keys(sdSelectedProjects);
-    const ok = sdEngine && ids.length >= 2 && sdBaselineProjectId
+    const ok = sdEngine && sdServiceId && ids.length >= 2 && sdBaselineProjectId
         && ids.every(id => sdSelectedProjects[id].environment);
     document.getElementById("sd-run-btn").disabled = !ok;
 }
@@ -214,7 +260,7 @@ function sdRunComparison() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-            engine: sdEngine, projects,
+            engine: sdEngine, service_id: sdServiceId, projects,
             baseline_project_id: parseInt(sdBaselineProjectId),
             options, search_object: searchObject,
         }),
@@ -250,7 +296,7 @@ function sdRenderSummaryPage(result) {
         .map(p => `${p.project_name} (${p.environment})`);
     const baseline = result.projects.find(p => p.project_id === result.baseline_project_id);
     document.getElementById("sd-summary-title").textContent =
-        `${engLabel} — Baseline: ${baseline.project_name} (${baseline.environment}) vs ${others.join(", ")}`;
+        `${engLabel} · ${result.service_name} — Baseline: ${baseline.project_name} (${baseline.environment}) vs ${others.join(", ")}`;
     document.getElementById("sd-summary-sub").textContent =
         `Generated ${sdFormatTs(result.generated_at)}` +
         (result.search_object ? ` · filtered to "${result.search_object}"` : "");
