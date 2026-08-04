@@ -78,6 +78,7 @@
                 <input type="checkbox" name="remember" id="remember" class="form-check-input">
                 <label for="remember" class="form-check-label" style="font-size:12px">Remember me for 24h</label>
             </div>
+            <a href="{{ url_for('auth.forgot_password') }}" style="font-size:12px;color:var(--dba-blue);text-decoration:none">Forgot password?</a>
         </div>
         <button type="submit" class="btn btn-primary w-100">
             <i class="ti ti-login" aria-hidden="true"></i> Sign in

@@ -49,6 +49,14 @@ class ToolUser(UserMixin, db.Model):
     theme         = db.Column(db.String(20), nullable=False, default="light")
     contrast      = db.Column(db.String(20), nullable=False, default="normal")
 
+    # --- Password reset ---------------------------------------------------
+    reset_token          = db.Column(db.String(100), nullable=True, unique=True)
+    reset_token_expiry   = db.Column(db.DateTime, nullable=True)
+    # Simple rolling-window counter for rate limiting (max 3 requests/hour) —
+    # reset when the window is older than an hour, incremented otherwise.
+    reset_request_count       = db.Column(db.Integer, nullable=False, default=0)
+    reset_request_window_start = db.Column(db.DateTime, nullable=True)
+
     def set_password(self, password: str) -> None:
         self.password_hash = generate_password_hash(password)
 
