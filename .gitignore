@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .env
 logs/*.log
+logs/*.log.*
 logs/*/
 logs/.meta/
 logs/.jobs/

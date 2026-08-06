@@ -93,6 +93,7 @@ def _register_blueprints(app: Flask) -> None:
     from app.modules.settings.routes    import settings_bp
     from app.modules.schema_diff.routes import schema_diff_bp
     from app.modules.service_management.routes import service_management_bp
+    from app.modules.index_tester.routes import index_tester_bp
 
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(health_bp,       url_prefix="/health")
@@ -111,6 +112,7 @@ def _register_blueprints(app: Flask) -> None:
     app.register_blueprint(settings_bp,     url_prefix="/settings")
     app.register_blueprint(schema_diff_bp,  url_prefix="/schema-diff")
     app.register_blueprint(service_management_bp, url_prefix="/service-management")
+    app.register_blueprint(index_tester_bp, url_prefix="/index-tester")
 
 
 def _register_error_handlers(app: Flask) -> None:

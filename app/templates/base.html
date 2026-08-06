@@ -85,6 +85,10 @@
            class="dba-side-link {% if request.blueprint == 'service_management' %}active{% endif %}">
             <i class="ti ti-list-details" aria-hidden="true"></i>Service Management
         </a>
+        <a href="{{ url_for('index_tester.index') }}"
+           class="dba-side-link {% if request.blueprint == 'index_tester' %}active{% endif %}">
+            <i class="ti ti-test-pipe" aria-hidden="true"></i>Index Impact Tester
+        </a>
         <span class="dba-side-link disabled"><i class="ti ti-device-floppy" aria-hidden="true"></i>Backup</span>
         <a href="{{ url_for('users.index') }}"
            class="dba-side-link {% if request.blueprint == 'users' %}active{% endif %}">

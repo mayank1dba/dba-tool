@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Index Impact Tester — DBA Ops Tool{% endblock %}
+{% block content %}
+<div id="app"></div>
+<style>.it-spin{display:inline-block;animation:spin 1s linear infinite}</style>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/index_tester.js') }}?v={{ range(10000,99999)|random }}"></script>
+{% endblock %}

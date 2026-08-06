@@ -17,5 +17,7 @@ paramiko==3.4.0          # SSH/SFTP for Log Analyzer module
 
 flask-login==0.6.3       # session-based authentication
 
+openpyxl==3.1.5          # Excel report export for the Index Impact Tester module
+
 # Testing
 pytest==8.2.2
