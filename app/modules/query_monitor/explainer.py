@@ -21,16 +21,34 @@ import json
 import logging
 import re
 
+from app.modules.query_monitor.sql_guard import (
+    SqlValidationError, validate_single_readonly_statement,
+)
+
 logger = logging.getLogger(__name__)
 
 
 def run_explain(server, query: str, db_name: str, explain_mode: str,
                 command_doc: dict | None, connect_timeout: int,
                 query_timeout: int) -> dict:
-    """Dispatch to the correct engine explainer."""
+    """Dispatch to the correct engine explainer.
+
+    For SQL engines (MySQL/MariaDB/PostgreSQL), `query` is validated once
+    here — single statement, SELECT/WITH only — before any connection is
+    opened, so every engine gets the same shared defense-in-depth check
+    against stacked-statement injection and non-read-only statement
+    types (see sql_guard.py). MongoDB is unaffected: it never takes raw
+    query text, only a structured command_doc.
+    """
     from app.models.server import DatabaseType
 
     try:
+        if server.db_type in (DatabaseType.MYSQL, DatabaseType.MARIADB, DatabaseType.POSTGRESQL):
+            try:
+                query = validate_single_readonly_statement(query)
+            except SqlValidationError as exc:
+                return _err(str(exc))
+
         if server.db_type in (DatabaseType.MYSQL, DatabaseType.MARIADB):
             return explain_mysql(server, query, db_name, explain_mode,
                                  connect_timeout, query_timeout)
@@ -76,12 +94,9 @@ def explain_mysql(server, query: str, db_name: str, explain_mode: str,
             cursorclass=pymysql.cursors.DictCursor,
         )
 
-        # Safety: EXPLAIN ANALYZE only for SELECT queries
-        is_select = query.strip().upper().startswith("SELECT")
-        if explain_mode == "explain_analyze" and not is_select:
-            result["message"] = "EXPLAIN ANALYZE is only supported for SELECT queries."
-            return result
-
+        # `query` arrives here already validated by run_explain() via
+        # sql_guard: a single SELECT/WITH statement, so no further
+        # statement-type gate is needed before EXPLAIN or EXPLAIN ANALYZE.
         with conn.cursor() as cur:
             if db_name:
                 try:
@@ -299,11 +314,28 @@ def explain_postgresql(server, query: str, db_name: str, explain_mode: str,
             connect_timeout=connect_timeout,
             options=f"-c statement_timeout={query_timeout * 3000}",
         )
-        conn.autocommit = True
+        # Defense in depth on top of sql_guard's single-statement/SELECT-only
+        # validation (run_explain already validated `query` before this
+        # function was called): force the session itself read-only, so even
+        # a validation bypass or a future code path calling this function
+        # directly cannot execute a data-modifying statement here.
+        conn.set_session(readonly=True, autocommit=True)
 
-        is_select = query.strip().upper().startswith("SELECT")
         with conn.cursor() as cur:
-            if explain_mode == "explain_analyze" and is_select:
+            if explain_mode == "explain_analyze":
+                # EXPLAIN ANALYZE actually EXECUTES `query` (it is not a
+                # planning-only operation) — that is the whole point of
+                # ANALYZE, but it also means every control above this line
+                # is load-bearing, not optional: the route is gated at
+                # min_role_required(ToolRole.DBA) (routes.py), the query was
+                # already restricted to a single SELECT/WITH statement by
+                # sql_guard, the session was just forced READ ONLY, and a
+                # statement_timeout was set on this connection above (see
+                # the `options=` kwarg to psycopg2.connect) so a runaway
+                # ANALYZE can't hang indefinitely. None of these
+                # controls alone is sufficient; together they are the
+                # defense-in-depth for "this branch executes caller-supplied
+                # SQL against a production database."
                 cur.execute(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) {query}")
             else:
                 cur.execute(f"EXPLAIN (FORMAT TEXT) {query}")

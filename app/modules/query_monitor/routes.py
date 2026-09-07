@@ -1,4 +1,15 @@
-"""Query Monitor routes — check, explain, kill, bulk preview/kill."""
+"""Query Monitor routes — check, explain, kill, bulk preview/kill.
+
+RBAC note: explain/kill/bulk-kill require ToolRole.DBA via the existing
+min_role_required decorator (app/auth.py), which — same as everywhere
+else it's used in this app — redirects (302) an unauthorized request to
+"/" rather than returning a JSON 403. That's consistent with today's
+app-wide RBAC decorator and is not changed here. TODO: these are JSON
+API endpoints, not pages, so a future change to make RBAC API-aware
+(return a JSON 403 for /api/* routes instead of an HTML redirect) would
+be a better fit here — out of scope for this change set, which only
+adds authorization to previously-ungated routes.
+"""
 
 import logging
 
@@ -68,7 +79,7 @@ def check_server(server_id: int):
 
 
 @query_monitor_bp.route("/api/explain", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.DBA)
 def explain_query():
     data = request.get_json() or {}
     server_id    = data.get("server_id")
@@ -96,7 +107,7 @@ def explain_query():
 
 
 @query_monitor_bp.route("/api/kill", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.DBA)
 def kill_query():
     data      = request.get_json() or {}
     server_id = data.get("server_id")
@@ -144,7 +155,7 @@ def bulk_preview():
 
 
 @query_monitor_bp.route("/api/bulk-kill", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.DBA)
 def bulk_kill():
     data       = request.get_json() or {}
     server_id  = data.get("server_id")

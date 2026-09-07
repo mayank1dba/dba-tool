@@ -62,3 +62,35 @@ def authed_client(app):
                          follow_redirects=False)
         # If it redirects (302) login worked; if not something failed
     return client
+
+
+@pytest.fixture()
+def client_as(app):
+    """
+    Factory fixture for RBAC tests: client_as(ToolRole.VIEWER) returns a
+    test client logged in (via the real /login route, same as
+    authed_client) as a freshly created ToolUser with that role. Each
+    call creates a distinct user so multiple roles can be exercised
+    within one test without username collisions.
+    """
+    from app.models.tool_user import ToolUser
+
+    counter = {"n": 0}
+
+    def _make(role):
+        counter["n"] += 1
+        username = f"rbac_{role.value}_{counter['n']}"
+        with app.app_context():
+            user = ToolUser(username=username, email=f"{username}@test.com",
+                            role=role, is_active=True)
+            user.set_password("TestPass@1")
+            _db.session.add(user)
+            _db.session.commit()
+
+        client = app.test_client()
+        client.post("/login",
+                    data={"username": username, "password": "TestPass@1"},
+                    follow_redirects=False)
+        return client
+
+    return _make
