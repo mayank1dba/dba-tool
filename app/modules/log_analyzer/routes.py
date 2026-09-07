@@ -20,10 +20,12 @@ Routes:
 
 import gzip
 import hashlib
+import hmac
 import json
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timedelta
@@ -32,12 +34,35 @@ from pathlib import Path
 from flask import Blueprint, current_app, jsonify, render_template, request
 from flask_login import login_required
 
+from app.modules.log_analyzer.path_safety import (
+    PathValidationError, resolve_within_root, validate_date_component,
+    validate_path_segment,
+)
+
 logger = logging.getLogger(__name__)
 
 log_analyzer_bp = Blueprint("slow_log_insights", __name__)
 
 PUSH_TOKEN_ENV = "LOG_PUSH_TOKEN"
 LOG_RETENTION_DAYS = 7
+
+# No upload-size limit existed before this change (Flask/Werkzeug default to
+# unbounded request bodies when MAX_CONTENT_LENGTH is unset). Rather than
+# set that globally — which would also affect unrelated upload endpoints
+# elsewhere in the app — this is a route-local pre-check scoped to /api/push
+# only, using the Content-Length header (available before the body is
+# parsed/buffered). Generous default chosen so a legitimately large daily
+# slow log is never rejected; override via LOG_PUSH_MAX_MB in .env.
+_PUSH_MAX_MB_ENV = "LOG_PUSH_MAX_MB"
+_PUSH_MAX_MB_DEFAULT = 500
+
+
+def _push_max_bytes() -> int:
+    try:
+        mb = int(os.environ.get(_PUSH_MAX_MB_ENV, _PUSH_MAX_MB_DEFAULT))
+    except ValueError:
+        mb = _PUSH_MAX_MB_DEFAULT
+    return max(mb, 1) * 1024 * 1024
 
 def _log_root() -> Path:
     base = os.environ.get("LOG_STORE_PATH",
@@ -70,20 +95,54 @@ _jobs: dict[str, dict] = {}
 # ── push endpoint (called from DB servers via curl) ───────────────────────
 @log_analyzer_bp.route("/api/push", methods=["POST"])
 def receive_log():
-    """Receive a log file pushed from a DB server."""
-    token = request.headers.get("X-Token") or request.form.get("token")
+    """
+    Receive a log file pushed from a DB server.
+
+    Machine-to-machine endpoint (no ToolUser login by design — see the
+    module docstring): the shared LOG_PUSH_TOKEN is the only authentication
+    mechanism, so `server`/`date` are treated as fully untrusted input and
+    never used to build a filesystem path without going through
+    path_safety's validation *and* a final containment check (defense in
+    depth — see path_safety.py for why both layers matter). No directory
+    is created and no file is written until every check below has passed.
+    """
+    # 1. Authentication — constant-time comparison, fail closed. Checking
+    #    headers only (no request.form/.files access yet) means an
+    #    unauthenticated or oversized request never causes the body to be
+    #    parsed/buffered at all.
+    token = request.headers.get("X-Token") or request.form.get("token") or ""
     expected = os.environ.get(PUSH_TOKEN_ENV, "")
     if not expected:
+        # Fail closed: a server-side misconfiguration must never be
+        # treated as "accept anything". Logged without the token value.
+        logger.error("LOG_PUSH_TOKEN is not configured — rejecting push.")
         return jsonify({"error": "Push token not configured on server"}), 500
-    if token != expected:
+    if not hmac.compare_digest(token, expected):
         return jsonify({"error": "Invalid token"}), 401
 
-    server  = request.form.get("server", "").strip()
-    engine  = request.form.get("engine", "").strip().lower()
-    date    = request.form.get("date", datetime.utcnow().strftime("%Y-%m-%d")).strip()
+    # 2. Upload-size pre-check, before the multipart body is parsed.
+    max_bytes = _push_max_bytes()
+    content_length = request.content_length
+    if content_length is not None and content_length > max_bytes:
+        return jsonify({
+            "error": f"Upload exceeds the configured {max_bytes // 1048576}MB limit."
+        }), 413
 
-    if not server or not engine:
-        return jsonify({"error": "server and engine are required"}), 400
+    # 3. Field presence + shape validation (form parsing happens here).
+    server_raw = request.form.get("server", "")
+    engine     = request.form.get("engine", "").strip().lower()
+    date_raw   = request.form.get("date", datetime.utcnow().strftime("%Y-%m-%d"))
+
+    try:
+        server = validate_path_segment(server_raw, "server")
+        date   = validate_date_component(date_raw)
+    except PathValidationError as exc:
+        # Generic 400s only — never echo the rejected value or a resolved
+        # filesystem path back to the caller.
+        return jsonify({"error": str(exc)}), 400
+
+    if not engine:
+        return jsonify({"error": "engine is required"}), 400
     if engine not in ("mongodb", "mysql", "mariadb", "postgresql"):
         return jsonify({"error": f"Unsupported engine: {engine}"}), 400
 
@@ -91,20 +150,43 @@ def receive_log():
     if not f:
         return jsonify({"error": "No file uploaded"}), 400
 
-    # Save to disk
-    server_dir = _log_root() / server
-    server_dir.mkdir(parents=True, exist_ok=True)
+    # 4. Build the destination path from the now-validated components, then
+    #    independently re-verify containment (defense in depth — never
+    #    trust component validation alone; see path_safety.resolve_within_root).
+    #    The client's own uploaded filename (f.filename) is intentionally
+    #    never used for any part of this path.
+    root     = _log_root()
     ext      = "slow.gz" if engine in ("mysql", "mariadb") else "log.gz"
     filename = f"{date}.{ext}"
-    dest     = server_dir / filename
-
     try:
-        f.save(str(dest))
-        size_mb = round(dest.stat().st_size / 1048576, 1)
-        logger.info("Log received: server=%s engine=%s date=%s size=%.1fMB",
-                    server, engine, date, size_mb)
+        server_dir = resolve_within_root(root, server)
+        dest       = resolve_within_root(root, server, filename)
+    except PathValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    server_dir.mkdir(parents=True, exist_ok=True)
+
+    # 5. Atomic write: save the upload to a temp file in the SAME directory
+    #    as the final destination (guarantees the later rename is on one
+    #    filesystem, never a cross-filesystem /tmp move), then atomically
+    #    replace the destination. A failed/interrupted upload therefore
+    #    never leaves a partially-written file at the real destination path.
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=str(server_dir), prefix=".upload-", suffix=".tmp")
+    try:
+        with os.fdopen(tmp_fd, "wb") as tmp_f:
+            f.save(tmp_f)
+        os.replace(tmp_name, str(dest))
     except Exception as exc:
-        return jsonify({"error": f"Save failed: {exc}"}), 500
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        logger.exception("Log push save failed for server=%s date=%s", server, date)
+        return jsonify({"error": "Save failed."}), 500
+
+    size_mb = round(dest.stat().st_size / 1048576, 1)
+    logger.info("Log received: server=%s engine=%s date=%s size=%.1fMB",
+                server, engine, date, size_mb)
 
     # Update meta
     meta = _read_meta(server)
