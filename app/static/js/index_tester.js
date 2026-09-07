@@ -311,6 +311,12 @@ function itRenderSetup() {
                 <div class="dba-section-label mb-2">Index DDL</div>
                 <textarea class="form-control form-control-sm" id="it-index-ddl" rows="2"
                     placeholder="${s.engine === 'mongodb' ? '{&quot;keys&quot;: [[&quot;field&quot;, 1]], &quot;unique&quot;: false}' : 'CREATE INDEX idx_name ON table (col)'}"></textarea>
+                <div class="form-check mt-2">
+                    <input class="form-check-input" type="checkbox" id="it-ack-index-creation">
+                    <label class="form-check-label" style="font-size:11px;color:var(--dba-text-3)" for="it-ack-index-creation">
+                        I understand this will create a real index on the target server, and it will not be automatically dropped afterward.
+                    </label>
+                </div>
             </div>
 
             <div class="dba-metric-card">
@@ -544,6 +550,7 @@ function itCollectRunConfig() {
         table_name: document.getElementById("it-table").value.trim(),
         test_name: document.getElementById("it-test-name").value.trim(),
         index_ddl: document.getElementById("it-index-ddl").value.trim(),
+        acknowledge_index_creation: document.getElementById("it-ack-index-creation").checked,
         benchmark_query: document.getElementById("it-benchmark-query").value.trim(),
         load_tool: document.getElementById("it-load-tool").value,
         duration_seconds: duration, connections,
@@ -580,6 +587,12 @@ function itStartTest() {
     if (!config.database_name || !config.table_name) { errorEl.textContent = "Database and table are required."; return; }
     if (!config.duration_seconds || !config.connections) { errorEl.textContent = "Duration and connections are required."; return; }
     if (IT_OP_TYPES.every(op => config[`${op}_mode`] === "disabled")) { errorEl.textContent = "At least one operation must be enabled."; return; }
+    // Client-side UX only — the server enforces this independently (see
+    // _validate_start_payload in routes.py) and rejects the request either way.
+    if (!config.acknowledge_index_creation) {
+        errorEl.textContent = "Please confirm you understand a real index will be created and retained.";
+        return;
+    }
 
     itFetchJson("/index-tester/api/start", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config),

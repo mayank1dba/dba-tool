@@ -42,6 +42,7 @@ Routes:
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime
@@ -49,15 +50,64 @@ from datetime import datetime
 from flask import Blueprint, Response, current_app, jsonify, render_template, request
 from flask_login import login_required
 
+from app.auth import min_role_required
 from app.extensions import db
 from app.models import LoadTestRun, LoadTestServer
-from app.modules.index_tester.load_runner import OP_TYPES, LoadRunner
+from app.models.tool_user import ToolRole
+from app.modules.index_tester.load_runner import MAX_WORKER_THREADS, OP_TYPES, LoadRunner
 from app.modules.index_tester.schema_reader import SchemaReader
+from app.modules.index_tester.sql_guard import (
+    SqlValidationError, sql_query_allowed_keywords, validate_create_index_sql,
+    validate_index_spec_json, validate_single_statement_shape,
+)
 
 index_tester_bp = Blueprint("index_tester", __name__)
 logger = logging.getLogger(__name__)
 
 ABORT_POLL_INTERVAL_SECONDS = 2
+
+# Server-side input bounds for the workload-amplification parameters below.
+# These are the tool's own documented/intended ceilings, not new arbitrary
+# limits: 40,000 is the largest preset already offered by the Setup page's
+# "Connections" dropdown (see app/static/js/index_tester.js) — the most
+# concurrency a DBA is meant to be able to *ask* the tester to simulate.
+# MAX_WORKER_THREADS (imported above, from load_runner.py) is the separate,
+# already-enforced-at-runtime ceiling on real OS threads this thread-per-
+# connection implementation will ever actually spawn regardless of what a
+# run requests — validating `connections` here does not change that.
+MAX_CONNECTIONS_INPUT = 40_000
+# Generous ceiling protecting against an obvious data-entry error (an
+# extra digit or two), not a redesign of the intended soak-test duration —
+# the largest documented preset is 1800s (30 min) but the Setup page's
+# "Custom…" field allows longer legitimate soak tests.
+MAX_DURATION_SECONDS = 86_400  # 24h
+# Permissive on purpose: plain hostnames, IPv4, and IPv6 (which needs a
+# leading/trailing ":" for forms like "::1") are all legitimate here — this
+# only rejects characters that could never appear in a real host/IP literal
+# (whitespace, path separators, quotes, control characters, etc.).
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9.:_-]{1,255}$")
+
+
+def _validate_host_port(hostname: str, port) -> str | None:
+    """
+    Shape/format validation only — NOT an SSRF mitigation. This tool
+    legitimately needs to target RFC1918/private database servers, so no
+    IP range is blocked here; the real control against pointing this
+    module at an unintended internal address is the ADMIN-only gate on
+    creating a LoadTestServer (see the route decorator) plus whatever
+    network egress/firewall policy the deployment enforces — application-
+    level hostname validation cannot and does not substitute for that.
+    Returns an error string, or None if the shape is acceptable.
+    """
+    if not hostname or not _HOSTNAME_RE.match(hostname):
+        return "Hostname is invalid — use a plain hostname or IP address."
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError):
+        return "Port must be a number."
+    if not (1 <= port_int <= 65535):
+        return "Port must be between 1 and 65535."
+    return None
 
 
 @index_tester_bp.route("/")
@@ -80,8 +130,17 @@ def api_list_servers():
 
 
 @index_tester_bp.route("/api/servers", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.ADMIN)
 def api_create_server():
+    """
+    ADMIN-only: registering a load-test target is the point at which a
+    caller supplies an arbitrary host/port/credential the app will
+    subsequently open real connections to and run real load/DDL against
+    (see load_runner.py) — the same class of risk as Query Monitor's
+    destructive actions (Security Change Set 01), gated the same way.
+    Host/port shape validation below is a format check only, not an SSRF
+    control — see _validate_host_port's docstring.
+    """
     data = request.get_json() or {}
     name = (data.get("name") or "").strip()
     engine = (data.get("engine") or "").strip()
@@ -95,12 +154,11 @@ def api_create_server():
         errors.append("Server name is required.")
     if engine not in ("mysql", "mariadb", "mongodb", "postgresql"):
         errors.append("A valid engine is required.")
-    if not hostname:
-        errors.append("Hostname is required.")
-    if not port:
-        errors.append("Port is required.")
     if not username:
         errors.append("Username is required.")
+    host_port_error = _validate_host_port(hostname, port)
+    if host_port_error:
+        errors.append(host_port_error)
     if name and LoadTestServer.query.filter_by(name=name).first():
         errors.append(f"A load test server named '{name}' already exists.")
     if errors:
@@ -125,7 +183,7 @@ def api_create_server():
 
 
 @index_tester_bp.route("/api/servers/<int:server_id>", methods=["DELETE"])
-@login_required
+@min_role_required(ToolRole.ADMIN)
 def api_delete_server(server_id):
     server = LoadTestServer.query.get_or_404(server_id)
     try:
@@ -207,6 +265,12 @@ class _AbortWatcher:
 
 
 def _validate_start_payload(data: dict):
+    # Target isolation: this is the ONLY lookup that decides what a run
+    # executes against, and it is always LoadTestServer.query — never
+    # Server.query, and never a fallback of one to the other. A `Server`
+    # inventory row's `id` (a completely independent primary-key sequence)
+    # is therefore never usable as a `server_id` here, even by numeric
+    # coincidence — see tests/test_index_tester_target_isolation.py.
     server = LoadTestServer.query.get(data.get("server_id"))
     if not server or not server.is_active:
         return None, "Unknown or inactive load test server."
@@ -216,23 +280,93 @@ def _validate_start_payload(data: dict):
     if missing:
         return None, f"Missing required field(s): {', '.join(missing)}"
 
-    connections = int(data.get("connections") or 0)
+    # ── concurrency / workload-amplification bounds ────────────────────
+    try:
+        connections = int(data.get("connections"))
+    except (TypeError, ValueError):
+        return None, "connections must be a whole number."
     if connections <= 0:
         return None, "connections must be a positive number."
+    if connections > MAX_CONNECTIONS_INPUT:
+        return None, f"connections must not exceed {MAX_CONNECTIONS_INPUT:,}."
     if server.max_connections and connections > server.max_connections:
         return None, (f"Requested {connections} connections exceeds this server's "
                        f"max_connections ({server.max_connections}).")
+
+    try:
+        duration_seconds = int(data.get("duration_seconds"))
+    except (TypeError, ValueError):
+        return None, "duration_seconds must be a whole number."
+    if duration_seconds <= 0:
+        return None, "duration_seconds must be a positive number."
+    if duration_seconds > MAX_DURATION_SECONDS:
+        return None, f"duration_seconds must not exceed {MAX_DURATION_SECONDS:,}."
+
+    for field_name in ("warmup_seconds", "rampup_seconds"):
+        raw = data.get(field_name)
+        if raw is None or raw == "":
+            continue  # both default to 0 — see LoadTestRun model
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return None, f"{field_name} must be a whole number."
+        if value < 0:
+            return None, f"{field_name} must not be negative."
+        if value > duration_seconds:
+            return None, f"{field_name} must not exceed duration_seconds."
 
     for op in OP_TYPES:
         mode = data.get(f"{op}_mode", "disabled")
         if mode not in ("random", "custom", "disabled"):
             return None, f"{op}_mode must be one of random/custom/disabled."
+        pct_raw = data.get(f"{op}_pct")
+        if pct_raw is not None and pct_raw != "":
+            try:
+                pct = int(pct_raw)
+            except (TypeError, ValueError):
+                return None, f"{op}_pct must be a whole number."
+            if not (0 <= pct <= 100):
+                return None, f"{op}_pct must be between 0 and 100."
+
+    # ── destructive-workload input validation (Step 6) ──────────────────
+    # Every run creates a real index (there is no "skip index creation"
+    # mode — see routes.py's _execute_run, which always calls
+    # LoadRunner.create_index()), so index_ddl is always required and
+    # always validated, for every engine.
+    is_sql_engine = server.engine in ("mysql", "mariadb", "postgresql")
+    try:
+        if is_sql_engine:
+            validate_create_index_sql(data.get("index_ddl") or "")
+
+            benchmark_query = (data.get("benchmark_query") or "").strip()
+            if benchmark_query:
+                validate_single_statement_shape(
+                    benchmark_query, sql_query_allowed_keywords("benchmark"), "benchmark_query")
+
+            for op in OP_TYPES:
+                if data.get(f"{op}_mode", "disabled") == "custom":
+                    validate_single_statement_shape(
+                        data.get(f"{op}_query") or "",
+                        sql_query_allowed_keywords(op), f"{op}_query")
+        else:
+            validate_index_spec_json(data.get("index_ddl") or "")
+    except SqlValidationError as exc:
+        return None, str(exc)
+
+    # ── explicit server-side acknowledgement that a real index will be
+    #    created and retained (Step 7) — a JS confirm() dialog alone is
+    #    not sufficient; this must be enforced here, before a LoadTestRun
+    #    row is even created.
+    if data.get("acknowledge_index_creation") is not True:
+        return None, ("acknowledge_index_creation must be explicitly set to true — "
+                       "this run will create a real index on the target server, "
+                       "and it will NOT be automatically dropped afterward.")
 
     return server, None
 
 
 @index_tester_bp.route("/api/start", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.DBA)
 def api_start():
     data = request.get_json() or {}
     server, error = _validate_start_payload(data)
@@ -354,7 +488,7 @@ def _finish(run: LoadTestRun, status: str) -> None:
 
 
 @index_tester_bp.route("/api/runs/<int:run_id>/abort", methods=["PATCH"])
-@login_required
+@min_role_required(ToolRole.DBA)
 def api_abort_run(run_id):
     run = LoadTestRun.query.get_or_404(run_id)
     if run.status not in ("pending", "running"):
