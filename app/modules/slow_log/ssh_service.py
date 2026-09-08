@@ -18,6 +18,7 @@ Design decisions:
 
 import logging
 import os
+import shlex
 import stat
 
 import paramiko
@@ -26,7 +27,85 @@ logger = logging.getLogger(__name__)
 
 
 class SSHError(Exception):
-    """Raised on SSH connection or command failure."""
+    """Raised on SSH connection or command failure — also raised, deliberately,
+    for input-validation failures below, so the existing per-route
+    `except SSHError` handlers (which already return the app's established
+    `{"ok": False, "message": ...}` convention, no new response shape) catch
+    both without any route-level changes.
+    """
+
+
+# ── input validation ───────────────────────────────────────────────────────
+#
+# Every value validated here is untrusted (per-request SSH credentials and
+# a free-text remote path — see routes.py's module docstring: "SSH
+# credentials are passed in each request... the user fills them in Step 1").
+# Validation is the FIRST layer, never the only one: every command string
+# built anywhere in this module still passes each interpolated argument
+# through shlex.quote() as well (see exec_command call sites below) — do
+# not remove the quoting because a value already "looks" validated.
+
+_ALLOWED_DB_TYPES = ("mysql", "mariadb", "mongodb")
+
+
+def validate_db_type(db_type: str, field_name: str = "db_type") -> str:
+    """Strict allow-list, not a blacklist — db_type ends up inside a
+    server-generated remote filename (see routes.py's `remote_file`), so
+    constraining it to exactly the three supported engine names makes it
+    impossible for that filename to ever contain a shell metacharacter,
+    regardless of what quoting is or isn't applied downstream."""
+    if db_type not in _ALLOWED_DB_TYPES:
+        raise SSHError(f"{field_name} must be one of: {', '.join(_ALLOWED_DB_TYPES)}.")
+    return db_type
+
+
+def validate_remote_path(path: str, field_name: str = "path") -> str:
+    """
+    Shape validation for a path on the REMOTE (customer) server — there is
+    no local trusted root to contain this within (unlike path_safety.py's
+    LOG_STORE_PATH-relative checks), since the whole point is addressing
+    wherever the DB's own log file happens to live on a filesystem this
+    tool doesn't control. This deliberately does not attempt to blacklist
+    shell metacharacters (a legitimate path can, in principle, contain
+    almost any printable character) — it only rejects the things that are
+    never legitimate in a path at all (empty, control/newline characters,
+    absurd length, not absolute). Every embedding of the returned value
+    into a shell command must still go through shlex.quote().
+    """
+    if path is None or not path.strip():
+        raise SSHError(f"{field_name} is required.")
+    path = path.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path):
+        raise SSHError(f"{field_name} contains control characters.")
+    if not path.startswith("/"):
+        raise SSHError(f"{field_name} must be an absolute path.")
+    if len(path) > 4096:
+        raise SSHError(f"{field_name} is too long.")
+    return path
+
+
+def validate_ssh_target(host: str, port) -> tuple[str, int]:
+    """
+    Shape/format validation only for the SSH host/port — NOT an SSRF
+    control. This tool legitimately needs to reach RFC1918/private
+    database servers, so no address range is blocked here; per-request SSH
+    credentials mean any logged-in user can already direct this module at
+    any host they type in, which is a standing, broader risk than shape
+    validation can close (see Remaining risks in the Security Change Set
+    05 report) — tracked, not solved, by this function.
+    """
+    if not host or not host.strip():
+        raise SSHError("SSH host is required.")
+    host = host.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in host) or " " in host:
+        raise SSHError("SSH host contains invalid characters.")
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError):
+        raise SSHError("SSH port must be a number.")
+    if not (1 <= port_int <= 65535):
+        raise SSHError("SSH port must be between 1 and 65535.")
+    return host, port_int
 
 
 def get_client(host: str, port: int, username: str, password: str,
@@ -74,9 +153,10 @@ def get_file_info(client: paramiko.SSHClient, filepath: str) -> dict | None:
     Return file metadata dict or None if file does not exist.
     Uses stat(1) which is available on all Linux systems.
     """
+    filepath = validate_remote_path(filepath, "filepath")
     exit_code, out, _ = exec_command(
         client,
-        f'stat -c "%s %Y %n" "{filepath}" 2>/dev/null',
+        f"stat -c \"%s %Y %n\" {shlex.quote(filepath)} 2>/dev/null",
         timeout=10,
     )
     if exit_code != 0 or not out.strip():
@@ -94,9 +174,10 @@ def get_file_info(client: paramiko.SSHClient, filepath: str) -> dict | None:
 
 def get_disk_free_gb(client: paramiko.SSHClient, path: str) -> float | None:
     """Return free GB on the filesystem containing `path`."""
+    path = validate_remote_path(path, "path")
     exit_code, out, _ = exec_command(
         client,
-        f'df -B1 "{path}" 2>/dev/null | tail -1',
+        f"df -B1 {shlex.quote(path)} 2>/dev/null | tail -1",
         timeout=10,
     )
     if exit_code != 0 or not out.strip():
@@ -132,9 +213,14 @@ def sftp_get(client: paramiko.SSHClient, remote_path: str,
 
 
 def delete_remote_file(client: paramiko.SSHClient, filepath: str) -> None:
-    """Delete a file on the remote server. Logs warning on failure but does not raise."""
+    """Delete a file on the remote server. Logs warning on command failure
+    but does not raise for that case; an invalid `filepath` shape still
+    raises SSHError (defense in depth — every caller in this module only
+    ever passes a server-generated path here, so this should never
+    actually trigger in practice)."""
+    filepath = validate_remote_path(filepath, "filepath")
     exit_code, _, err = exec_command(
-        client, f'rm -f "{filepath}"', timeout=10
+        client, f"rm -f {shlex.quote(filepath)}", timeout=10
     )
     if exit_code != 0:
         logger.warning("Could not delete remote file %s: %s", filepath, err)

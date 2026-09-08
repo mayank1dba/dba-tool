@@ -27,12 +27,41 @@ import threading
 import uuid
 from datetime import datetime
 
-from flask_login import login_required
 from flask import Blueprint, current_app, jsonify, render_template, request
 
+from app.auth import min_role_required
 from app.models.server import Server
+from app.models.tool_user import ToolRole
 
 logger = logging.getLogger(__name__)
+
+# Server-side bounds for the wizard's numeric inputs — generous ceilings
+# grounded in what the UI actually offers (period-select tops out at 48h,
+# min-query-time has an HTML min="0.1" hint), not new arbitrary limits.
+# Neither bound is enforced client-side beyond the fixed dropdown, so a
+# direct API caller needs a server-side floor/ceiling regardless.
+_MIN_HOURS, _MAX_HOURS = 1, 720          # up to 30 days
+_MIN_QUERY_TIME_MAX = 3600.0             # 1 hour threshold ceiling
+
+
+def _parse_bounded_int(value, lo, hi, field_name):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field_name} must be a whole number.")
+    if not (lo <= parsed <= hi):
+        raise ValueError(f"{field_name} must be between {lo} and {hi}.")
+    return parsed
+
+
+def _parse_bounded_float(value, lo, hi, field_name):
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field_name} must be a number.")
+    if not (lo <= parsed <= hi):
+        raise ValueError(f"{field_name} must be between {lo} and {hi}.")
+    return parsed
 
 def _cleanup_old_slices(app) -> int:
     """
@@ -77,7 +106,7 @@ _jobs: dict[str, dict] = {}
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/")
-@login_required
+@min_role_required(ToolRole.READONLY)
 def index():
     from app.models.project import Project
     projects = Project.query.order_by(Project.name.asc()).all()
@@ -92,20 +121,21 @@ def index():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/test-ssh", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.READONLY)
 def test_ssh():
     data = request.get_json()
-    ssh_host = data.get("ssh_host", "").strip()
-    ssh_port = int(data.get("ssh_port", 22))
+    ssh_host_raw = data.get("ssh_host", "")
+    ssh_port_raw = data.get("ssh_port", 22)
     ssh_user = data.get("ssh_user", "").strip()
     ssh_password = data.get("ssh_password", "")
 
-    if not all([ssh_host, ssh_user, ssh_password]):
+    if not all([ssh_host_raw.strip() if ssh_host_raw else "", ssh_user, ssh_password]):
         return jsonify({"ok": False, "message": "SSH host, username and password are required."})
 
-    from app.modules.slow_log.ssh_service import SSHError, get_client, exec_command
+    from app.modules.slow_log.ssh_service import SSHError, get_client, exec_command, validate_ssh_target
     client = None
     try:
+        ssh_host, ssh_port = validate_ssh_target(ssh_host_raw, ssh_port_raw)
         client = get_client(ssh_host, ssh_port, ssh_user, ssh_password)
         _, out, _ = exec_command(client, "echo OK && uname -n", timeout=10)
         hostname = out.replace("OK", "").strip()
@@ -125,14 +155,19 @@ def test_ssh():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/detect-log", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.READONLY)
 def detect_log():
+    from app.modules.slow_log.ssh_service import SSHError, validate_ssh_target
+
     data = request.get_json()
     server_id = data.get("server_id")
-    ssh_host = data.get("ssh_host", "").strip()
-    ssh_port = int(data.get("ssh_port", 22))
     ssh_user = data.get("ssh_user", "").strip()
     ssh_password = data.get("ssh_password", "")
+
+    try:
+        ssh_host, ssh_port = validate_ssh_target(data.get("ssh_host", ""), data.get("ssh_port", 22))
+    except SSHError as exc:
+        return jsonify({"ok": False, "message": str(exc)})
 
     server = Server.query.get(server_id)
     if not server:
@@ -220,29 +255,48 @@ def detect_log():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/estimate", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.READONLY)
 def estimate():
+    import shlex
+
+    from app.modules.slow_log.ssh_service import (
+        SSHError, get_client, exec_command, validate_db_type,
+        validate_remote_path, validate_ssh_target,
+    )
+
     data = request.get_json()
-    ssh_host = data.get("ssh_host", "").strip()
-    ssh_port = int(data.get("ssh_port", 22))
     ssh_user = data.get("ssh_user", "").strip()
     ssh_password = data.get("ssh_password", "")
-    log_file = data.get("log_file", "").strip()
-    hours = int(data.get("hours", 24))
-    min_query_time = float(data.get("min_query_time", 1.0))
-    db_type = data.get("db_type", "mysql")
 
-    from app.modules.slow_log.ssh_service import SSHError, get_client, exec_command
+    try:
+        ssh_host, ssh_port = validate_ssh_target(data.get("ssh_host", ""), data.get("ssh_port", 22))
+        log_file = validate_remote_path(data.get("log_file", ""), "log_file")
+        db_type = validate_db_type(data.get("db_type", "mysql"))
+        hours = _parse_bounded_int(data.get("hours", 24), _MIN_HOURS, _MAX_HOURS, "hours")
+        min_query_time = _parse_bounded_float(
+            data.get("min_query_time", 1.0), 0.0, _MIN_QUERY_TIME_MAX, "min_query_time")
+    except (SSHError, ValueError) as exc:
+        return jsonify({"ok": False, "message": str(exc)})
+
     client = None
     try:
         client = get_client(ssh_host, ssh_port, ssh_user, ssh_password)
 
+        # Every interpolated argument below is passed through shlex.quote()
+        # — never rely on the surrounding manual quotes alone (that was
+        # exactly the bug: a log_file/pattern containing a literal `"`
+        # could previously break out of the hand-written double quotes and
+        # reach the remote shell). db_type/hours/min_query_time are already
+        # constrained by the allow-list/bounds checks above, so only
+        # log_file and the grep pattern genuinely need quoting here.
         if db_type in ("mysql", "mariadb"):
             # Quick estimate: count # Time: lines matching the date range
             # and Query_time >= threshold
             cutoff_date = _cutoff_date_str(hours)
+            pattern = f"# Time: {cutoff_date}"
             estimate_cmd = (
-                f"grep -c '# Time: {cutoff_date}' \"{log_file}\" 2>/dev/null || echo 0"
+                f"grep -c {shlex.quote(pattern)} {shlex.quote(log_file)} "
+                f"2>/dev/null || echo 0"
             )
             _, out, _ = exec_command(client, estimate_cmd, timeout=60)
             try:
@@ -255,8 +309,10 @@ def estimate():
 
         else:  # mongodb
             cutoff_date = _cutoff_date_str(hours)
+            pattern = f'"{cutoff_date}'
             estimate_cmd = (
-                f"grep -c '\"{cutoff_date}' \"{log_file}\" 2>/dev/null || echo 0"
+                f"grep -c {shlex.quote(pattern)} {shlex.quote(log_file)} "
+                f"2>/dev/null || echo 0"
             )
             _, out, _ = exec_command(client, estimate_cmd, timeout=60)
             try:
@@ -294,9 +350,34 @@ def estimate():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/process", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.DBA)
 def start_process():
-    data = request.get_json()
+    """
+    DBA-minimum: this is the one slow_log route that actually mutates a
+    customer's production server — it writes a filtered log file into
+    /tmp on that server (via the remote filter script) and then deletes
+    it (see _run_job below). test-ssh/detect-log/estimate and the rest of
+    the wizard's read-only steps are READONLY-minimum (view + run checks,
+    per ToolRole's own documented semantics) — VIEWER (dashboard-only)
+    must never be able to trigger an SSH connection attempt through this
+    module at all, mutating or not.
+    """
+    from app.modules.slow_log.ssh_service import SSHError, validate_db_type, validate_remote_path, validate_ssh_target
+
+    data = request.get_json() or {}
+    # Validated here, synchronously, before any job row exists or thread
+    # is spawned — the background thread (_run_job) independently
+    # re-validates the same fields as defense in depth, since it runs
+    # from its own copy of `data` on a separate thread.
+    try:
+        validate_ssh_target(data.get("ssh_host", ""), data.get("ssh_port", 22))
+        validate_remote_path(data.get("log_file", ""), "log_file")
+        validate_db_type(data.get("db_type", "mysql"))
+        _parse_bounded_int(data.get("hours", 24), _MIN_HOURS, _MAX_HOURS, "hours")
+        _parse_bounded_float(data.get("min_query_time", 1.0), 0.0, _MIN_QUERY_TIME_MAX, "min_query_time")
+    except (SSHError, ValueError) as exc:
+        return jsonify({"ok": False, "message": str(exc)})
+
     job_id = uuid.uuid4().hex[:8]
     _jobs[job_id] = {
         "status": "running",
@@ -317,7 +398,7 @@ def start_process():
 
 
 @slow_log_bp.route("/api/status/<job_id>")
-@login_required
+@min_role_required(ToolRole.READONLY)
 def job_status(job_id: str):
     job = _jobs.get(job_id)
     if not job:
@@ -330,7 +411,7 @@ def job_status(job_id: str):
 
 
 @slow_log_bp.route("/api/results/<job_id>")
-@login_required
+@min_role_required(ToolRole.READONLY)
 def job_results(job_id: str):
     job = _jobs.get(job_id)
     if not job:
@@ -345,7 +426,7 @@ def job_results(job_id: str):
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/export/<job_id>")
-@login_required
+@min_role_required(ToolRole.READONLY)
 def export_csv(job_id: str):
     from flask import Response
     job = _jobs.get(job_id)
@@ -372,8 +453,18 @@ def export_csv(job_id: str):
 
 
 @slow_log_bp.route("/api/cleanup/<job_id>", methods=["POST"])
-@login_required
+@min_role_required(ToolRole.READONLY)
 def cleanup_job(job_id: str):
+    """
+    READONLY minimum, not DBA: this is the normal end-of-wizard step
+    (Step 5) that deletes the LOCAL scratch file this tool downloaded to
+    its own container after a completed job — it never touches the
+    remote/customer server (that deletion already happened inside
+    _run_job via delete_remote_file(), gated by /api/process being
+    DBA-minimum). Deleting your own already-viewed local temp file is the
+    same "view + run checks" tier as the rest of this wizard's read-only
+    steps, not a reason to elevate to DBA on its own.
+    """
     job = _jobs.get(job_id)
     if not job:
         return jsonify({"ok": False, "message": "Job not found."})
@@ -396,8 +487,11 @@ def cleanup_job(job_id: str):
 # --------------------------------------------------------------------------
 
 def _run_job(job_id: str, params: dict, app) -> None:
+    import shlex
+
     from app.modules.slow_log.ssh_service import (
         SSHError, get_client, exec_command, sftp_get, delete_remote_file,
+        validate_db_type, validate_remote_path, validate_ssh_target,
     )
     from app.modules.slow_log import mysql_parser, mongo_parser
 
@@ -409,14 +503,19 @@ def _run_job(job_id: str, params: dict, app) -> None:
     client = None
     with app.app_context():
         try:
-            ssh_host = params["ssh_host"]
-            ssh_port = int(params.get("ssh_port", 22))
+            # Re-validated here even though start_process already validated
+            # the same fields synchronously — this function runs on its own
+            # thread from its own copy of `params`, so it must not trust
+            # that the caller's checks actually ran (defense in depth, same
+            # reasoning as every other module hardened in this series).
+            ssh_host, ssh_port = validate_ssh_target(params.get("ssh_host", ""), params.get("ssh_port", 22))
             ssh_user = params["ssh_user"]
             ssh_password = params["ssh_password"]
-            log_file = params["log_file"]
-            db_type = params.get("db_type", "mysql")
-            hours = int(params.get("hours", 24))
-            min_query_time = float(params.get("min_query_time", 1.0))
+            log_file = validate_remote_path(params.get("log_file", ""), "log_file")
+            db_type = validate_db_type(params.get("db_type", "mysql"))
+            hours = _parse_bounded_int(params.get("hours", 24), _MIN_HOURS, _MAX_HOURS, "hours")
+            min_query_time = _parse_bounded_float(
+                params.get("min_query_time", 1.0), 0.0, _MIN_QUERY_TIME_MAX, "min_query_time")
 
             # Step 1: SSH connect
             add_step(1, "running", "Connecting via SSH...")
@@ -425,6 +524,9 @@ def _run_job(job_id: str, params: dict, app) -> None:
 
             # Step 2: Run filter script on server
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            # db_type is now allow-list-validated above, so this filename
+            # can never contain a shell metacharacter regardless of what
+            # quoting is applied where it's used below.
             remote_file = f"/tmp/dba_{db_type}_{ts}_{job_id}.log"
 
             add_step(2, "running", "Filtering slow queries on server...")
@@ -447,7 +549,8 @@ def _run_job(job_id: str, params: dict, app) -> None:
                 query_count = 0
 
             # Get output file size
-            _, size_out, _ = exec_command(client, f'wc -c < "{remote_file}" 2>/dev/null', timeout=10)
+            _, size_out, _ = exec_command(
+                client, f"wc -c < {shlex.quote(remote_file)} 2>/dev/null", timeout=10)
             try:
                 file_size_bytes = int(size_out.strip())
             except ValueError:
@@ -463,7 +566,7 @@ def _run_job(job_id: str, params: dict, app) -> None:
                 add_step(3, "skip", "No file to copy (zero matches)")
                 add_step(4, "skip", "Nothing to delete")
                 add_step(5, "done", "No slow queries found in the selected period")
-                exec_command(client, f'rm -f "{remote_file}"', timeout=10)
+                exec_command(client, f"rm -f {shlex.quote(remote_file)}", timeout=10)
                 _jobs[job_id].update(status="done", result={
                     "patterns": [], "total_queries": 0, "total_patterns": 0,
                     "no_index_count": 0, "file_size_mb": 0, "db_type": db_type,
