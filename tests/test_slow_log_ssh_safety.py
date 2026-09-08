@@ -39,16 +39,28 @@ class FakeSSHClient:
     the command to (exit_code, stdout_text, stderr_text); the first
     matching substring wins, default is (0, "", "")."""
 
-    def __init__(self, responses=None, connect_exc=None):
+    def __init__(self, responses=None, connect_exc=None, load_host_keys_exc=None):
         self.responses = responses or {}
         self.connect_exc = connect_exc
         self.closed = False
         self.commands_run = []
         self.connect_kwargs = None
         self.host_key_policy = None
+        # Security Change Set 06 — host-key verification call tracking.
+        self.load_system_host_keys_called = False
+        self.load_host_keys_paths = []
+        self.load_host_keys_exc = load_host_keys_exc
 
     def set_missing_host_key_policy(self, policy):
         self.host_key_policy = policy
+
+    def load_system_host_keys(self):
+        self.load_system_host_keys_called = True
+
+    def load_host_keys(self, filename):
+        if self.load_host_keys_exc:
+            raise self.load_host_keys_exc
+        self.load_host_keys_paths.append(filename)
 
     def connect(self, **kwargs):
         if self.connect_exc:

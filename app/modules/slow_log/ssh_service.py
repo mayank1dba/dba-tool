@@ -108,14 +108,77 @@ def validate_ssh_target(host: str, port) -> tuple[str, int]:
     return host, port_int
 
 
+_VALID_HOST_KEY_POLICIES = ("strict", "auto_add")
+
+
+def _apply_host_key_policy(client: paramiko.SSHClient, host_key_policy: str,
+                           known_hosts_path: str | None) -> None:
+    """
+    Configure `client`'s SSH host-identity verification (Security Change
+    Set 06). Fails closed: an unrecognized policy value raises SSHError
+    rather than silently falling back to AutoAddPolicy.
+
+    "strict": load known_hosts (system, plus an optional app-specific
+    file) and reject any host not already known. A host whose presented
+    key doesn't MATCH what's on record is always rejected by paramiko
+    itself regardless of policy — that check isn't something either
+    policy value can disable, so it isn't handled specially here.
+
+    "auto_add": trust-on-first-use, preserved only for explicit backward
+    compatibility — logs a warning every time it's used so the insecure
+    mode is never silently in effect.
+    """
+    if host_key_policy not in _VALID_HOST_KEY_POLICIES:
+        raise SSHError(
+            f"Invalid SSH host-key policy '{host_key_policy}' — must be one "
+            f"of: {', '.join(_VALID_HOST_KEY_POLICIES)}."
+        )
+
+    if host_key_policy == "auto_add":
+        logger.warning(
+            "SSH_HOST_KEY_POLICY=auto_add — SSH host keys are being trusted "
+            "on first connection with NO verification (insecure trust-on-"
+            "first-use). Set SSH_HOST_KEY_POLICY=strict for production use."
+        )
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        return
+
+    # strict: a missing *system* known_hosts file is normal (this tool
+    # commonly runs in a container with none) and paramiko itself silently
+    # tolerates that; a configured, explicit known_hosts path is a
+    # deliberate server-side setting, so a problem loading THAT one fails
+    # closed instead of being swallowed.
+    client.load_system_host_keys()
+    if known_hosts_path:
+        try:
+            client.load_host_keys(known_hosts_path)
+        except Exception as exc:
+            logger.error("Could not load configured SSH known_hosts file: %s", exc)
+            raise SSHError(
+                "Server-side SSH known_hosts configuration could not be loaded."
+            ) from exc
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+
+
 def get_client(host: str, port: int, username: str, password: str,
-               connect_timeout: int = 10) -> paramiko.SSHClient:
+               connect_timeout: int = 10, host_key_policy: str = "strict",
+               known_hosts_path: str | None = None) -> paramiko.SSHClient:
     """
     Open and return an SSH client. Caller is responsible for calling
     client.close() in a finally block.
+
+    host_key_policy/known_hosts_path control SSH host-identity
+    verification (Security Change Set 06) — see _apply_host_key_policy().
+    Defaults to "strict" here so this function can never be called
+    without host-key verification by accident; routes.py's callers pass
+    in the Flask-config-resolved value (current_app.config["SSH_HOST_KEY_
+    POLICY"]) explicitly, keeping this function itself free of any Flask/
+    current_app dependency and independently testable — the same
+    resolve-in-the-route-then-pass-in-explicitly pattern this codebase
+    already uses for REMOTE_CONNECT_TIMEOUT_SECONDS.
     """
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    _apply_host_key_policy(client, host_key_policy, known_hosts_path)
     try:
         client.connect(
             hostname=host,

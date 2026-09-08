@@ -136,7 +136,11 @@ def test_ssh():
     client = None
     try:
         ssh_host, ssh_port = validate_ssh_target(ssh_host_raw, ssh_port_raw)
-        client = get_client(ssh_host, ssh_port, ssh_user, ssh_password)
+        client = get_client(
+            ssh_host, ssh_port, ssh_user, ssh_password,
+            host_key_policy=current_app.config.get("SSH_HOST_KEY_POLICY", "strict"),
+            known_hosts_path=current_app.config.get("SSH_KNOWN_HOSTS_FILE"),
+        )
         _, out, _ = exec_command(client, "echo OK && uname -n", timeout=10)
         hostname = out.replace("OK", "").strip()
         return jsonify({"ok": True, "message": f"Connected. Server hostname: {hostname}"})
@@ -205,7 +209,11 @@ def detect_log():
     server_free_gb = None
 
     try:
-        client = get_client(ssh_host, ssh_port, ssh_user, ssh_password)
+        client = get_client(
+            ssh_host, ssh_port, ssh_user, ssh_password,
+            host_key_policy=current_app.config.get("SSH_HOST_KEY_POLICY", "strict"),
+            known_hosts_path=current_app.config.get("SSH_KNOWN_HOSTS_FILE"),
+        )
         if detected_path:
             file_info = get_file_info(client, detected_path)
             server_free_gb = get_disk_free_gb(client, os.path.dirname(detected_path))
@@ -280,7 +288,11 @@ def estimate():
 
     client = None
     try:
-        client = get_client(ssh_host, ssh_port, ssh_user, ssh_password)
+        client = get_client(
+            ssh_host, ssh_port, ssh_user, ssh_password,
+            host_key_policy=current_app.config.get("SSH_HOST_KEY_POLICY", "strict"),
+            known_hosts_path=current_app.config.get("SSH_KNOWN_HOSTS_FILE"),
+        )
 
         # Every interpolated argument below is passed through shlex.quote()
         # — never rely on the surrounding manual quotes alone (that was
@@ -519,7 +531,11 @@ def _run_job(job_id: str, params: dict, app) -> None:
 
             # Step 1: SSH connect
             add_step(1, "running", "Connecting via SSH...")
-            client = get_client(ssh_host, ssh_port, ssh_user, ssh_password)
+            client = get_client(
+                ssh_host, ssh_port, ssh_user, ssh_password,
+                host_key_policy=app.config.get("SSH_HOST_KEY_POLICY", "strict"),
+                known_hosts_path=app.config.get("SSH_KNOWN_HOSTS_FILE"),
+            )
             add_step(1, "done", f"Connected to {ssh_host}")
 
             # Step 2: Run filter script on server

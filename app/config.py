@@ -109,6 +109,23 @@ class BaseConfig:
     PMM_API_KEY    = os.environ.get("PMM_API_KEY", "")
     PMM_VERIFY_SSL = os.environ.get("PMM_VERIFY_SSL", "false").lower() == "true"
 
+    # --- SSH host-key verification (Slow Log SSH wizard) -------------------
+    # "strict" (the default, and the only safe choice for production): load
+    # the system known_hosts (silently skipped if absent — normal in a
+    # container) plus an optional app-specific SSH_KNOWN_HOSTS_FILE, then
+    # reject any host whose key isn't already known (paramiko.RejectPolicy).
+    # A changed/mismatched key always fails closed, regardless of policy —
+    # that check is paramiko's own and isn't something a policy can disable.
+    # "auto_add" restores the old trust-on-first-use behavior (paramiko.
+    # AutoAddPolicy) — insecure, must be explicitly opted into, and logs a
+    # warning on every connection. Never silently falls back to auto_add:
+    # an unrecognized value fails closed in ssh_service.py.
+    SSH_HOST_KEY_POLICY = os.environ.get("SSH_HOST_KEY_POLICY", "strict")
+    # Optional path to an application-specific known_hosts file, merged
+    # with the system known_hosts. Server-side configuration only — this
+    # value must never be derived from request data (see ssh_service.py).
+    SSH_KNOWN_HOSTS_FILE = os.environ.get("SSH_KNOWN_HOSTS_FILE") or None
+
 
 class DevelopmentConfig(BaseConfig):
     ENV_NAME = "development"
@@ -129,6 +146,11 @@ class TestingConfig(BaseConfig):
     # MySQL/Postgres server and no driver packages installed.
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     SQLALCHEMY_ENGINE_OPTIONS = {}  # SQLite doesn't support pool_size/max_overflow
+    # Hardcoded (not read from the environment) for the same reason the
+    # database URI above is — deterministic test behavior regardless of
+    # whatever SSH_HOST_KEY_POLICY happens to be set on the host/CI runner.
+    SSH_HOST_KEY_POLICY = "strict"
+    SSH_KNOWN_HOSTS_FILE = None
 
 
 _CONFIG_MAP = {
