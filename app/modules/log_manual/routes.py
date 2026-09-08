@@ -34,6 +34,14 @@ from flask import Blueprint, current_app, jsonify, render_template, request, Res
 from flask_login import current_user, login_required
 
 from app.models.server import Server
+from app.modules.log_analyzer.path_safety import (
+    PathValidationError, resolve_within_root, validate_date_component,
+    validate_path_segment,
+)
+
+# The only two file shapes this module ever reads (see scan_files(), which
+# globs exactly these two extensions when listing what's diagnosable).
+_ALLOWED_LOG_EXTENSIONS = (".gz", ".log")
 
 logger = logging.getLogger(__name__)
 
@@ -172,19 +180,47 @@ def scan_files(server_id: int):
 @log_manual_bp.route("/api/diagnose", methods=["POST"])
 @login_required
 def start_diagnose():
-    data      = request.get_json() or {}
-    server_id = data.get("server_id")
-    filename  = data.get("filename", "").strip()
-    threshold = int(data.get("threshold_ms", 100))
+    data         = request.get_json() or {}
+    server_id    = data.get("server_id")
+    filename_raw = data.get("filename", "")
+    threshold    = int(data.get("threshold_ms", 100))
 
-    if not server_id or not filename:
+    if not server_id or not (filename_raw or "").strip():
         return jsonify({"error": "server_id and filename required"}), 400
 
-    server   = Server.query.get_or_404(server_id)
-    filepath = _log_root() / server.name / filename
+    server = Server.query.get_or_404(server_id)
 
-    if not filepath.exists():
-        return jsonify({"error": f"File not found: {filepath}"}), 404
+    # `filename` arrives as a free-text JSON body field — never a value
+    # checked against anything on disk yet, so it is validated here before
+    # any filesystem access: a single safe path segment (no "..", no "/"
+    # or "\", no absolute-path markers, no control characters — see
+    # path_safety.py, reused as-is from Security Change Set 02) with one
+    # of the two extensions this module ever actually writes/reads.
+    # Component validation + the resolved-containment check below are two
+    # independent layers — neither alone is treated as sufficient.
+    try:
+        filename = validate_path_segment(filename_raw, "filename")
+    except PathValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not filename.endswith(_ALLOWED_LOG_EXTENSIONS):
+        return jsonify({"error": "filename must end in .gz or .log"}), 400
+
+    server_dir = _log_root() / server.name
+    try:
+        filepath = resolve_within_root(server_dir, filename)
+        # Never echo the resolved absolute path back to the caller.
+        file_ok = filepath.exists() and filepath.is_file()
+    except PathValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        # Any unexpected filesystem-level failure (permissions, a broken
+        # mount, etc.) resolving/stat-ing the path — never let this leak a
+        # traceback or a filesystem path to the caller, same "never raise"
+        # contract the rest of this app's checks.py modules follow.
+        logger.exception("Path resolution failed for diagnose request (server=%s)", server.name)
+        return jsonify({"error": "Could not access the requested file."}), 500
+    if not file_ok:
+        return jsonify({"error": "File not found."}), 404
 
     engine = server.db_type.value.lower()
     job_id = str(uuid.uuid4())[:8]
@@ -280,12 +316,30 @@ def get_results(job_id: str):
 
 
 # ── get latest results for a server (no job_id needed) ──────────────────
-@log_manual_bp.route("/api/latest/<int:server_id>/<path:filename>")
+@log_manual_bp.route("/api/latest/<int:server_id>/<string:filename>")
 @login_required
 def get_latest_results(server_id: int, filename: str):
-    """Get most recent diagnosis results for a server+file combo."""
-    server  = Server.query.get_or_404(server_id)
-    date    = filename.split(".")[0]
+    """Get most recent diagnosis results for a server+file combo.
+
+    Sibling risk to start_diagnose's filename handling (Security Change
+    Set 04): `date` below is embedded directly into a Path.glob() pattern,
+    which — unlike a plain path join — treats "*"/"?"/"[...]" as wildcard
+    metacharacters. An unvalidated date containing "*" would broaden the
+    pattern to match every date this server has ever had results for
+    (same-server cross-date disclosure), not just the one requested. Using
+    the same validate_date_component() from path_safety.py (Security
+    Change Set 02) closes this naturally: none of glob's metacharacters
+    can ever survive as a valid YYYY-MM-DD date. The route's own
+    `<path:filename>` -> `<string:filename>` change above additionally
+    stops a "/"-containing value from ever reaching this function at all
+    (defense in depth; the frontend already URL-encodes this value and
+    never sends a literal "/" here in practice).
+    """
+    server = Server.query.get_or_404(server_id)
+    try:
+        date = validate_date_component(filename.split(".")[0])
+    except PathValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
     meta_dir = _log_root() / ".meta"
     # Find most recent results file matching server+date
     pattern = f"{server.name}_{date}_*_results.json"
