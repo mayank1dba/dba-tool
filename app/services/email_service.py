@@ -2,99 +2,270 @@
 Outbound Email Service
 =======================
 
-Centralized SMTP sending for account onboarding / password reset emails
-(Security/Functional Change Set — email delivery, user onboarding,
-password change/reset). All configuration comes from Flask's app.config
-(MAIL_* — see app/config.py's BaseConfig), itself sourced only from
-environment variables; nothing here is hardcoded.
+Centralized SMTP sending for account onboarding / password reset emails,
+plus the ADMIN-editable "Outbound Email" integration
+(Settings -> Integrations). Configuration is persisted in the single-row
+`EmailSettings` table (see app/models/email_settings.py) rather than only
+in Flask config — that's what lets an ADMIN edit SMTP/SES settings from
+the UI and have them take effect immediately, with no restart. A fresh
+install with only MAIL_*/APP_BASE_URL/*_EXPIRY_MINUTES set in .env still
+works unchanged: get_settings() seeds the row from that legacy Flask
+config exactly once, on first access, and the DB row is authoritative
+from then on.
 
 Design choices, mirroring crypto_service.py's "small, dependency-light,
 auditable top-to-bottom" philosophy:
-  - stdlib smtplib/email.message only — no new dependency, and the same
-    approach app/auth.py already used ad hoc before this module
-    centralized it into one place.
-  - MAIL_ENABLED=false (the default, and a fully-supported mode for dev/
-    test/air-gapped installs) makes send_email() a documented, logged
-    no-op that still returns a MailResult — callers always know whether
-    mail was actually sent, skipped, or failed; nothing here ever lets a
-    caller believe an email went out when it didn't.
-  - Never logs MAIL_PASSWORD, a reset token, or a setup token — only the
-    recipient address and subject line, on both success and failure.
+  - stdlib smtplib/email.message only — no new dependency.
+  - The stored SMTP password is a Fernet token (crypto_service, the same
+    mechanism used for Server/LoadTestServer credentials), never
+    plaintext at rest, and never rendered back to the browser.
+  - "disabled" (EmailSettings.enabled=False, the default) is a fully
+    supported mode for dev/test/air-gapped installs — send_email()-family
+    functions become a documented, logged no-op that still returns a
+    MailResult; nothing here ever lets a caller believe an email went out
+    when it didn't. Test Connection / Send Test Email deliberately bypass
+    this gate — an admin must be able to validate SMTP config *before*
+    flipping delivery on.
+  - Application-generated email (account setup / password reset) is rate
+    limited (global per-minute cap + per-recipient cooldown, both
+    configurable, both optional via 0=disabled); admin-triggered test
+    email always bypasses both limits.
+  - Never logs MAIL_PASSWORD/SMTP password, a reset token, or a setup
+    token — only the recipient address and subject line, on both success
+    and failure.
 """
 
 import logging
 import smtplib
+import time
 from dataclasses import dataclass
 from email.message import EmailMessage
 
 from flask import current_app
 
+from app.extensions import db
+from app.models.email_settings import EmailSettings, SECURITY_MODES
+from app.services.crypto_service import (
+    CredentialEncryptionError, decrypt_password, encrypt_password,
+)
+
 logger = logging.getLogger(__name__)
 
 
 class EmailConfigError(Exception):
-    """Raised when MAIL_ENABLED=true but the SMTP configuration is invalid
-    or incomplete — a controlled, caller-visible failure, never a silent
-    "pretend it sent" outcome."""
+    """Raised when the SMTP configuration is invalid or incomplete — a
+    controlled, caller-visible failure, never a silent "pretend it sent"
+    outcome."""
 
 
 @dataclass
 class MailResult:
     sent: bool
-    skipped_reason: str | None = None   # set only when MAIL_ENABLED=false
+    skipped_reason: str | None = None   # set only when delivery is disabled/blocked
     error: str | None = None            # set only on a real delivery/config failure
 
 
-def mail_enabled() -> bool:
-    return bool(current_app.config.get("MAIL_ENABLED"))
+@dataclass
+class ConnectionTestResult:
+    ok: bool
+    error: str | None = None
 
 
-def _load_and_validate_config() -> dict:
+# ── Settings persistence ────────────────────────────────────────────────
+
+def get_settings(create_if_missing: bool = True) -> EmailSettings | None:
+    """
+    Return the single EmailSettings row, creating and seeding it from
+    legacy Flask MAIL_*/APP_BASE_URL/*_EXPIRY_MINUTES config on first
+    access if it doesn't exist yet. After that first call the DB row is
+    authoritative — later changes to those Flask config values (e.g. a
+    stale .env) have no further effect, by design.
+    """
+    settings = EmailSettings.query.first()
+    if settings or not create_if_missing:
+        return settings
+
     cfg = current_app.config
-    use_tls = bool(cfg.get("MAIL_USE_TLS"))
     use_ssl = bool(cfg.get("MAIL_USE_SSL"))
-    if use_tls and use_ssl:
-        raise EmailConfigError(
-            "MAIL_USE_TLS and MAIL_USE_SSL cannot both be enabled — pick one "
-            "transport (STARTTLS on the plain SMTP port, or implicit TLS on "
-            "the SMTPS port)."
-        )
-    server = cfg.get("MAIL_SERVER")
-    if not server:
-        raise EmailConfigError("MAIL_SERVER is not configured.")
-    sender = cfg.get("MAIL_DEFAULT_SENDER")
-    if not sender:
-        raise EmailConfigError("MAIL_DEFAULT_SENDER is not configured.")
-    port = int(cfg.get("MAIL_PORT", 587))
+    use_tls = bool(cfg.get("MAIL_USE_TLS", True))
+    security = "ssl" if use_ssl else ("starttls" if use_tls else "none")
+    username = cfg.get("MAIL_USERNAME") or ""
+
+    settings = EmailSettings(
+        enabled=bool(cfg.get("MAIL_ENABLED", False)),
+        provider="custom",
+        smtp_host=cfg.get("MAIL_SERVER") or "",
+        smtp_port=int(cfg.get("MAIL_PORT", 587)),
+        security=security,
+        auth_required=bool(username),
+        smtp_username=username,
+        from_email=cfg.get("MAIL_DEFAULT_SENDER") or "",
+        from_name=cfg.get("MAIL_DEFAULT_SENDER_NAME") or "DBA Tool",
+        app_base_url=cfg.get("APP_BASE_URL") or "",
+        password_reset_expiry_minutes=int(cfg.get("PASSWORD_RESET_EXPIRY_MINUTES", 60)),
+        account_setup_expiry_minutes=int(cfg.get("ACCOUNT_SETUP_EXPIRY_MINUTES", 1440)),
+    )
+    env_password = cfg.get("MAIL_PASSWORD")
+    if env_password:
+        settings.smtp_password_encrypted = encrypt_password(env_password)
+    db.session.add(settings)
+    db.session.commit()
+    return settings
+
+
+def mail_enabled() -> bool:
+    settings = get_settings()
+    return bool(settings and settings.enabled)
+
+
+def get_app_base_url() -> str:
+    return get_settings().app_base_url or ""
+
+
+def get_password_reset_expiry_minutes() -> int:
+    return get_settings().password_reset_expiry_minutes
+
+
+def get_account_setup_expiry_minutes() -> int:
+    return get_settings().account_setup_expiry_minutes
+
+
+def _resolve_config(settings: EmailSettings) -> dict:
+    if settings.security not in SECURITY_MODES:
+        raise EmailConfigError(f"Invalid security mode '{settings.security}'.")
+    use_tls = settings.security == "starttls"
+    use_ssl = settings.security == "ssl"
+
+    if not settings.smtp_host:
+        raise EmailConfigError("SMTP Host is not configured.")
+    if not settings.from_email:
+        raise EmailConfigError("From Email is not configured.")
+    port = settings.smtp_port
     if not (0 < port <= 65535):
-        raise EmailConfigError(f"MAIL_PORT is out of range (got {port}).")
+        raise EmailConfigError(f"SMTP Port is out of range (got {port}).")
+
+    password = ""
+    if settings.auth_required:
+        if not settings.smtp_username:
+            raise EmailConfigError("SMTP authentication is enabled but SMTP Username is not set.")
+        if not settings.has_credential:
+            raise EmailConfigError("SMTP authentication is enabled but no SMTP Password is stored.")
+        try:
+            password = decrypt_password(settings.smtp_password_encrypted)
+        except CredentialEncryptionError as exc:
+            raise EmailConfigError(
+                "Stored SMTP password could not be decrypted (FERNET_KEY may have changed)."
+            ) from exc
+
     return {
-        "server": server,
+        "server": settings.smtp_host,
         "port": port,
         "use_tls": use_tls,
         "use_ssl": use_ssl,
-        "username": cfg.get("MAIL_USERNAME") or None,
-        "password": cfg.get("MAIL_PASSWORD") or "",
-        "sender": sender,
-        "sender_name": cfg.get("MAIL_DEFAULT_SENDER_NAME") or "DBA Tool",
-        "timeout": int(cfg.get("MAIL_CONNECT_TIMEOUT_SECONDS", 10)),
+        "username": settings.smtp_username if settings.auth_required else None,
+        "password": password,
+        "sender": settings.from_email,
+        "sender_name": settings.from_name or "DBA Tool",
+        "timeout": int(current_app.config.get("MAIL_CONNECT_TIMEOUT_SECONDS", 10)),
     }
 
 
-def send_email(to: str, subject: str, body: str) -> MailResult:
-    """
-    Send a plain-text email. Never raises for an expected/handled
-    condition (mail disabled, bad config, SMTP/network failure) — always
-    returns a MailResult so the caller (a route) can decide what to tell
-    the user/admin. Only a genuine programming bug would raise past here.
-    """
-    if not mail_enabled():
-        logger.info("MAIL_ENABLED=false — skipped email to %s (%s)", to, subject)
-        return MailResult(sent=False,
-                          skipped_reason="Email delivery is disabled (MAIL_ENABLED=false).")
-
+def is_configured(settings: EmailSettings | None = None) -> bool:
+    settings = settings or get_settings()
     try:
-        cfg = _load_and_validate_config()
+        _resolve_config(settings)
+        return True
+    except EmailConfigError:
+        return False
+
+
+def get_status(settings: EmailSettings | None = None) -> str:
+    """One of: 'off', 'configured', 'config_error' — 'off' takes priority
+    over a config problem (an admin who hasn't enabled it yet doesn't need
+    to be told the half-finished config is broken)."""
+    settings = settings or get_settings()
+    if not settings.enabled:
+        return "off"
+    return "configured" if is_configured(settings) else "config_error"
+
+
+def describe_status(settings: EmailSettings | None = None) -> tuple[str, str, bool]:
+    """
+    (label, variant, configured) for the Outbound Email integration
+    card/panel badge — exactly three possible labels, per the UI spec:
+
+      "Not configured"    — no valid config saved yet; toggle must stay
+                             disabled client-side until this changes.
+      "Configured"         — a valid config is saved, independent of
+                             whether delivery is currently on or off.
+      "Configuration error" — delivery is turned on but the saved config
+                             is no longer resolvable (e.g. FERNET_KEY
+                             rotated, host cleared via direct API use).
+
+    variant is one of 'neutral' | 'ok' | 'error', for badge styling.
+    """
+    settings = settings or get_settings()
+    configured = is_configured(settings)
+    if not configured:
+        if settings.enabled:
+            return "Configuration error", "error", False
+        return "Not configured", "neutral", False
+    return "Configured", "ok", True
+
+
+# ── Rate limiting (application-generated email only) ────────────────────
+#
+# In-memory, single-process state — same "fine for a single-DBA internal
+# tool" reasoning already used for slow_log's in-memory _jobs dict. Never
+# applied to admin-triggered Test Connection / Send Test Email.
+
+_rate_state = {"window_start": 0.0, "window_count": 0, "recipient_last_sent": {}}
+
+
+def _check_rate_limit(to: str, settings: EmailSettings) -> str | None:
+    now = time.time()
+    per_minute = settings.rate_limit_per_minute or 0
+    cooldown_minutes = settings.per_recipient_cooldown_minutes or 0
+
+    if per_minute > 0:
+        if now - _rate_state["window_start"] >= 60:
+            _rate_state["window_start"] = now
+            _rate_state["window_count"] = 0
+        if _rate_state["window_count"] >= per_minute:
+            return "Global outbound email rate limit reached — try again shortly."
+
+    if cooldown_minutes > 0:
+        last_sent = _rate_state["recipient_last_sent"].get(to)
+        if last_sent is not None and (now - last_sent) < cooldown_minutes * 60:
+            return "An email was already sent to this address recently — try again later."
+
+    return None
+
+
+def _record_send(to: str) -> None:
+    now = time.time()
+    _rate_state["window_count"] += 1
+    _rate_state["recipient_last_sent"][to] = now
+
+
+def reset_rate_limit_state() -> None:
+    """Test-only helper — the rate limiter is module-level/in-memory and
+    must not leak between test functions."""
+    _rate_state["window_start"] = 0.0
+    _rate_state["window_count"] = 0
+    _rate_state["recipient_last_sent"] = {}
+
+
+# ── Sending ───────────────────────────────────────────────────────────
+
+def _send_raw(to: str, subject: str, body: str, settings: EmailSettings) -> MailResult:
+    """Attempt delivery using `settings` regardless of settings.enabled —
+    the enabled gate is the application-email caller's job (see
+    _send_application_email), not this function's. Test Connection/Send
+    Test Email call this (via send_test_email/test_connection) precisely
+    so an admin can validate config before turning delivery on."""
+    try:
+        cfg = _resolve_config(settings)
     except EmailConfigError as exc:
         logger.error("Email not sent to %s — configuration error: %s", to, exc)
         return MailResult(sent=False, error=str(exc))
@@ -114,15 +285,68 @@ def send_email(to: str, subject: str, body: str) -> MailResult:
                 smtp.login(cfg["username"], cfg["password"])
             smtp.send_message(msg)
     except Exception as exc:  # noqa: BLE001 — any SMTP/network failure
-        # Deliberately log only the exception text, recipient, and subject —
-        # never cfg["password"] and never msg's body (which may carry a
-        # reset/setup token).
+        # Deliberately log only the exception text, recipient, and subject
+        # — never cfg["password"] and never msg's body (which may carry a
+        # reset/setup token) — and never return exc's text to the caller.
         logger.error("Failed to send email to %s (%s): %s", to, subject, exc)
         return MailResult(sent=False,
                           error="Email delivery failed. Check the server's SMTP configuration.")
 
     logger.info("Email sent to %s (%s)", to, subject)
     return MailResult(sent=True)
+
+
+def _send_application_email(to: str, subject: str, body: str) -> MailResult:
+    """Used by account-setup/password-reset email — gated on
+    settings.enabled and subject to rate limiting, unlike test email."""
+    settings = get_settings()
+    if not settings.enabled:
+        logger.info("Outbound email disabled — skipped email to %s (%s)", to, subject)
+        return MailResult(sent=False, skipped_reason="Email delivery is disabled.")
+
+    block_reason = _check_rate_limit(to, settings)
+    if block_reason:
+        logger.warning("Email to %s blocked by rate limit (%s): %s", to, subject, block_reason)
+        return MailResult(sent=False, error=block_reason)
+
+    result = _send_raw(to, subject, body, settings)
+    if result.sent:
+        _record_send(to)
+    return result
+
+
+def send_email(to: str, subject: str, body: str) -> MailResult:
+    """Back-compat/general entry point: sends through the application
+    path (gated + rate limited). Prefer the send_*_email() helpers below
+    for real call sites; this exists for direct/manual use."""
+    return _send_application_email(to, subject, body)
+
+
+def test_connection() -> ConnectionTestResult:
+    """
+    ADMIN-only SMTP connectivity check using SAVED settings — connects,
+    STARTTLS/SSL-negotiates, authenticates if configured, then closes
+    without sending a message. Bypasses the enabled gate and the rate
+    limiter (not an application email).
+    """
+    settings = get_settings()
+    try:
+        cfg = _resolve_config(settings)
+    except EmailConfigError as exc:
+        return ConnectionTestResult(ok=False, error=str(exc))
+
+    try:
+        smtp_cls = smtplib.SMTP_SSL if cfg["use_ssl"] else smtplib.SMTP
+        with smtp_cls(cfg["server"], cfg["port"], timeout=cfg["timeout"]) as smtp:
+            if cfg["use_tls"]:
+                smtp.starttls()
+            if cfg["username"]:
+                smtp.login(cfg["username"], cfg["password"])
+    except Exception as exc:  # noqa: BLE001
+        logger.error("SMTP connection test failed: %s", exc)
+        return ConnectionTestResult(ok=False, error="Could not connect/authenticate. Check the SMTP configuration.")
+
+    return ConnectionTestResult(ok=True)
 
 
 def _format_expiry(hours: float) -> str:
@@ -145,7 +369,7 @@ def send_account_created_email(*, to: str, username: str, role: str,
         f"in {_format_expiry(expiry_hours)}:\n\n{setup_url}\n\n"
         f"If you were not expecting this account, contact your administrator."
     )
-    return send_email(to, subject, body)
+    return _send_application_email(to, subject, body)
 
 
 def send_password_reset_email(*, to: str, username: str, reset_url: str,
@@ -159,13 +383,15 @@ def send_password_reset_email(*, to: str, username: str, reset_url: str,
         f"If you didn't request this, you can safely ignore this email — "
         f"your password will not change."
     )
-    return send_email(to, subject, body)
+    return _send_application_email(to, subject, body)
 
 
 def send_test_email(to: str) -> MailResult:
+    """ADMIN-only test send — uses SAVED settings, bypasses the enabled
+    gate and the rate limiter (see test_connection's docstring)."""
     subject = "DBA Tool — test email"
     body = (
         "This is a test email confirming your DBA Tool SMTP configuration "
         "is working correctly."
     )
-    return send_email(to, subject, body)
+    return _send_raw(to, subject, body, get_settings())

@@ -13,7 +13,7 @@ import secrets
 from datetime import datetime, timedelta
 from functools import wraps
 
-from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
+from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import (
     LoginManager,
     current_user,
@@ -24,7 +24,9 @@ from flask_login import (
 
 from app.extensions import db
 from app.models.tool_user import ToolRole, ToolUser, validate_password_policy
-from app.services.email_service import send_password_reset_email
+from app.services.email_service import (
+    get_app_base_url, get_password_reset_expiry_minutes, send_password_reset_email,
+)
 
 auth_bp = Blueprint("auth", __name__)
 logger = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ RESET_RATE_LIMIT_MAX = 3
 
 
 def _reset_token_ttl() -> timedelta:
-    return timedelta(minutes=current_app.config.get("PASSWORD_RESET_EXPIRY_MINUTES", 60))
+    return timedelta(minutes=get_password_reset_expiry_minutes())
 
 
 def _build_trusted_url(path: str) -> str:
@@ -48,7 +50,7 @@ def _build_trusted_url(path: str) -> str:
     single-origin local dev, not for anything reachable through an
     unpinned reverse proxy (see the change set report's Host-header note).
     """
-    base = current_app.config.get("APP_BASE_URL")
+    base = get_app_base_url()
     # Only trust it if it actually looks like an absolute http(s) origin —
     # guards against a misconfigured value (e.g. a bare hostname with no
     # scheme, or a stray leading "//") silently producing a scheme-relative

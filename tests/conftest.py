@@ -29,6 +29,22 @@ def app():
         _db.drop_all()
 
 
+@pytest.fixture(autouse=True)
+def _reset_email_rate_limiter():
+    """
+    email_service's outbound-email rate limiter (global per-minute cap +
+    per-recipient cooldown) is deliberately in-memory/module-level, same
+    as slow_log's _jobs dict — it must never leak state between tests
+    (e.g. two different test functions both sending to
+    "user@example.com" would otherwise see the second one blocked by a
+    cooldown left over from the first).
+    """
+    from app.services import email_service
+    email_service.reset_rate_limit_state()
+    yield
+    email_service.reset_rate_limit_state()
+
+
 @pytest.fixture()
 def client(app):
     return app.test_client()

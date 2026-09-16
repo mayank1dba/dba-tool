@@ -17,7 +17,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from flask import (Blueprint, current_app, flash, jsonify, redirect,
+from flask import (Blueprint, flash, jsonify, redirect,
                    render_template, request, url_for, abort)
 from flask_login import current_user
 
@@ -26,14 +26,17 @@ from app.models.tool_user import (
     ToolRole, ToolUser, is_valid_email, normalize_email, validate_password_policy,
 )
 from app.auth import _build_trusted_url, role_required
-from app.services.email_service import send_account_created_email, send_test_email
+from app.services import email_service
+from app.services.email_service import (
+    get_account_setup_expiry_minutes, send_account_created_email, send_test_email,
+)
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 logger = logging.getLogger(__name__)
 
 
 def _setup_token_ttl() -> timedelta:
-    return timedelta(minutes=current_app.config.get("ACCOUNT_SETUP_EXPIRY_MINUTES", 1440))
+    return timedelta(minutes=get_account_setup_expiry_minutes())
 
 
 def _issue_setup_email(user: ToolUser) -> None:
@@ -110,11 +113,12 @@ def new_user():
             policy_error = validate_password_policy(password)
             if policy_error:
                 errors.append(policy_error)
-        elif not current_app.config.get("MAIL_ENABLED"):
+        elif not email_service.mail_enabled():
             errors.append(
-                "Email delivery is not configured (MAIL_ENABLED=false) — "
-                "enter an initial password, or ask an administrator to "
-                "configure SMTP so a setup email can be sent instead."
+                "Outbound email is disabled (Settings -> Integrations -> "
+                "Outbound Email) — enter an initial password, or ask an "
+                "administrator to enable email so a setup email can be "
+                "sent instead."
             )
         if ToolUser.query.filter_by(username=username).first():
             errors.append(f"Username '{username}' is already taken.")
@@ -159,7 +163,7 @@ def new_user():
         return redirect(url_for("admin.list_users"))
 
     return render_template("admin/user_form.html", action="new",
-                           form={}, roles=ToolRole, mail_enabled=current_app.config.get("MAIL_ENABLED"))
+                           form={}, roles=ToolRole, mail_enabled=email_service.mail_enabled())
 
 
 @admin_bp.route("/users/<int:user_id>/edit", methods=["GET", "POST"])

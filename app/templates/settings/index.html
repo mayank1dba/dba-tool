@@ -59,6 +59,203 @@
   </div>
 </div>
 
+{% if email_settings %}
+<div class="dba-section-label">Integrations</div>
+<div class="st-integration-grid mb-3">
+  <div class="st-integration-card">
+    <div class="st-integration-card-top">
+      <div class="st-integration-icon"><i class="ti ti-mail" aria-hidden="true"></i></div>
+      <label class="h-toggle-wrap"
+             title="{{ 'Save a valid configuration before enabling' if not email_configured else 'Enable outbound email delivery' }}">
+        <input type="checkbox" id="em-card-toggle" aria-label="Enable outbound email delivery"
+               {% if email_settings.enabled %}checked{% endif %}
+               {% if not email_configured %}disabled aria-describedby="em-toggle-hint"{% endif %}
+               onchange="emMarkDirty()">
+        <span class="h-toggle" aria-hidden="true"></span>
+      </label>
+    </div>
+    <div class="st-integration-title">Outbound Email</div>
+    <div class="st-integration-sub">SMTP or Amazon SES</div>
+    <div id="em-toggle-hint" class="st-integration-hint" style="display:{{ 'block' if not email_configured else 'none' }}">
+      Save a valid configuration to enable
+    </div>
+    <div class="mt-2 d-flex align-items-center justify-content-between">
+      <span class="dba-badge-{{ 'g' if email_status_variant == 'ok' else ('r' if email_status_variant == 'error' else 'a') }}" id="em-card-badge">
+        {{ email_status_label }}
+      </span>
+      <button type="button" class="st-integration-edit" id="em-toggle-btn"
+              aria-expanded="false" aria-controls="em-panel" onclick="emTogglePanel()">
+        <span id="em-toggle-btn-label">{{ 'Edit config' if email_configured else 'Configure' }}</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<div id="em-panel" class="dba-metric-card mb-3 st-em-panel" style="display:none" aria-hidden="true">
+  <div class="st-em-panel-header">
+    <div style="font-size:14px;font-weight:600;color:var(--dba-text-1)">Outbound Email</div>
+    <div class="d-flex align-items-center gap-2">
+      <span class="dba-badge-{{ 'g' if email_status_variant == 'ok' else ('r' if email_status_variant == 'error' else 'a') }}" id="em-panel-badge">
+        {{ email_status_label }}
+      </span>
+      <button type="button" class="btn btn-sm btn-outline-secondary" onclick="emTogglePanel()" aria-label="Collapse Outbound Email configuration">
+        <i class="ti ti-x" aria-hidden="true"></i> Close
+      </button>
+    </div>
+  </div>
+  <div style="font-size:12px;color:var(--dba-text-3);margin:6px 0 14px">
+    Configure SMTP or Amazon SES for account invitations, password resets, and system email.
+    Credentials are encrypted and stored on the DBA Ops Tool server.
+  </div>
+
+  <div id="em-incomplete-warning" class="st-em-warning" style="display:{{ 'flex' if email_status_variant == 'error' else 'none' }}">
+    <i class="ti ti-alert-triangle" aria-hidden="true"></i> Configuration incomplete — email delivery is enabled but cannot send yet. Fill in the required fields below and save.
+  </div>
+  <div id="em-unsaved-warning" class="st-em-warning" style="display:none">
+    <i class="ti ti-alert-circle" aria-hidden="true"></i> Save changes before testing.
+  </div>
+
+  <div class="st-em-scroll">
+    <div class="st-section-sub">Provider</div>
+    <div class="st-em-grid mb-3">
+      <div class="st-em-field">
+        <label class="form-label" for="em-provider">Provider</label>
+        <select id="em-provider" class="form-select form-select-sm" onchange="emProviderChanged();emMarkDirty()">
+          {% for p in email_providers %}
+          <option value="{{ p }}" {% if email_settings.provider == p %}selected{% endif %}>
+            {{ {'custom':'Custom SMTP','m365':'Microsoft 365','ses':'Amazon SES SMTP','gmail':'Gmail / Google Workspace'}[p] }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="st-em-field" id="em-ses-region-field" style="display:none">
+        <label class="form-label" for="em-ses-region">AWS Region</label>
+        <select id="em-ses-region" class="form-select form-select-sm" onchange="emSesRegionChanged();emMarkDirty()">
+          <option value="us-east-1">us-east-1 (N. Virginia)</option>
+          <option value="us-west-2">us-west-2 (Oregon)</option>
+          <option value="eu-west-1">eu-west-1 (Ireland)</option>
+          <option value="ap-southeast-1">ap-southeast-1 (Singapore)</option>
+          <option value="ap-southeast-2">ap-southeast-2 (Sydney)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="st-section-sub">SMTP</div>
+    <div class="st-em-grid mb-3">
+      <div class="st-em-field">
+        <label class="form-label" for="em-smtp-host">SMTP Host</label>
+        <input type="text" id="em-smtp-host" class="form-control form-control-sm"
+               value="{{ email_settings.smtp_host }}" placeholder="smtp.example.com" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field">
+        <label class="form-label" for="em-smtp-port">SMTP Port</label>
+        <input type="number" id="em-smtp-port" class="form-control form-control-sm" min="1" max="65535"
+               value="{{ email_settings.smtp_port }}" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field">
+        <label class="form-label" for="em-security">Security</label>
+        <select id="em-security" class="form-select form-select-sm" onchange="emMarkDirty()">
+          <option value="starttls" {% if email_settings.security == 'starttls' %}selected{% endif %}>STARTTLS</option>
+          <option value="ssl" {% if email_settings.security == 'ssl' %}selected{% endif %}>SSL/TLS</option>
+          <option value="none" {% if email_settings.security == 'none' %}selected{% endif %}>None</option>
+        </select>
+      </div>
+      <div class="st-em-field d-flex align-items-end">
+        <div class="d-flex align-items-center gap-2">
+          <label class="h-toggle-wrap">
+            <input type="checkbox" id="em-auth-required" aria-label="Authentication required"
+                   {% if email_settings.auth_required %}checked{% endif %}
+                   onchange="emAuthRequiredChanged();emMarkDirty()">
+            <span class="h-toggle" aria-hidden="true"></span>
+          </label>
+          <span style="font-size:12px;color:var(--dba-text-2)">Authentication required</span>
+        </div>
+      </div>
+      <div class="st-em-field" id="em-username-field">
+        <label class="form-label" for="em-smtp-username">SMTP Username</label>
+        <input type="text" id="em-smtp-username" class="form-control form-control-sm"
+               value="{{ email_settings.smtp_username }}" autocomplete="off" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field" id="em-password-field">
+        <label class="form-label" for="em-smtp-password">SMTP Password</label>
+        <input type="password" id="em-smtp-password" class="form-control form-control-sm"
+               placeholder="{{ 'Password saved' if email_settings.has_credential else '(not set)' }}"
+               autocomplete="new-password" oninput="emMarkDirty()">
+        {% if email_settings.has_credential %}
+        <div class="form-text" style="font-size:10px">
+          Leave blank to keep the saved password.
+          <button type="button" class="st-em-link-btn" onclick="emClearPassword()">Clear stored password</button>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="st-section-sub">Sender</div>
+    <div class="st-em-grid mb-3">
+      <div class="st-em-field">
+        <label class="form-label" for="em-from-email">From Email</label>
+        <input type="email" id="em-from-email" class="form-control form-control-sm"
+               value="{{ email_settings.from_email }}" placeholder="noreply@example.com" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field">
+        <label class="form-label" for="em-from-name">From Name</label>
+        <input type="text" id="em-from-name" class="form-control form-control-sm"
+               value="{{ email_settings.from_name }}" placeholder="DBA Tool" oninput="emMarkDirty()">
+      </div>
+    </div>
+
+    <div class="st-section-sub">Application &amp; Tokens</div>
+    <div class="st-em-grid mb-3">
+      <div class="st-em-field" style="grid-column:1/-1">
+        <label class="form-label" for="em-app-base-url">Application Base URL</label>
+        <input type="text" id="em-app-base-url" class="form-control form-control-sm"
+               value="{{ email_settings.app_base_url }}" placeholder="https://dba-tool.example.com" oninput="emMarkDirty()">
+        <div class="form-text" style="font-size:10px">Used to generate account setup and password-reset links. Leave blank to fall back to the request's own host.</div>
+      </div>
+      <div class="st-em-field">
+        <label class="form-label" for="em-reset-expiry">Password Reset Expiry (minutes)</label>
+        <input type="number" id="em-reset-expiry" class="form-control form-control-sm" min="1" max="10080"
+               value="{{ email_settings.password_reset_expiry_minutes }}" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field">
+        <label class="form-label" for="em-setup-expiry">Account Setup Expiry (minutes)</label>
+        <input type="number" id="em-setup-expiry" class="form-control form-control-sm" min="1" max="43200"
+               value="{{ email_settings.account_setup_expiry_minutes }}" oninput="emMarkDirty()">
+      </div>
+    </div>
+
+    <div class="st-section-sub">Email Safety</div>
+    <div class="st-em-grid mb-3">
+      <div class="st-em-field">
+        <label class="form-label" for="em-rate-limit">Emails per minute</label>
+        <input type="number" id="em-rate-limit" class="form-control form-control-sm" min="0" max="1000"
+               value="{{ email_settings.rate_limit_per_minute }}" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field">
+        <label class="form-label" for="em-cooldown">Recipient cooldown (minutes)</label>
+        <input type="number" id="em-cooldown" class="form-control form-control-sm" min="0" max="1440"
+               value="{{ email_settings.per_recipient_cooldown_minutes }}" oninput="emMarkDirty()">
+      </div>
+      <div class="st-em-field" style="grid-column:1/-1">
+        <div class="form-text" style="font-size:10px">
+          Blocks repeat invites/resets to the same address within this window. 0 = disabled. Test emails bypass this cooldown.
+        </div>
+      </div>
+    </div>
+
+    <div class="st-em-footer">
+      <button type="button" class="btn btn-sm btn-primary" id="em-save-btn" onclick="emSave()">Save Email Settings</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="em-test-conn-btn" onclick="emTestConnection()">Test Connection</button>
+      <label class="visually-hidden" for="em-test-recipient">Test recipient email address</label>
+      <input type="email" id="em-test-recipient" class="form-control form-control-sm" style="max-width:220px"
+             placeholder="Test recipient email">
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="em-send-test-btn" onclick="emSendTest()">Send Test Email</button>
+      <span id="em-action-result" role="status" style="font-size:12px"></span>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <div id="st-toast" class="st-toast" style="display:none"></div>
 {% endblock %}
 
@@ -94,6 +291,67 @@
   position: fixed; bottom: 20px; right: 20px; background: var(--dba-bg-card);
   border: 1px solid var(--dba-border); color: var(--dba-text-1); border-radius: 6px;
   padding: 8px 14px; font-size: 12px; box-shadow: 0 4px 12px rgba(0,0,0,.15); z-index: 1050;
+}
+
+/* Integrations */
+.st-integration-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px;
+}
+.st-integration-card {
+  background: var(--dba-bg-card); border: 1px solid var(--dba-border); border-radius: 10px;
+  padding: 14px;
+}
+.st-integration-card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.st-integration-icon {
+  width: 32px; height: 32px; border-radius: 8px; background: var(--dba-blue-bg); color: var(--dba-blue);
+  display: flex; align-items: center; justify-content: center; font-size: 15px;
+}
+.st-integration-title { font-size: 13px; font-weight: 500; color: var(--dba-text-1); }
+.st-integration-sub { font-size: 11px; color: var(--dba-text-3); margin-bottom: 2px; }
+.st-integration-hint { font-size: 10px; color: var(--dba-text-4); margin-top: 4px; }
+.st-integration-edit {
+  font-size: 11px; color: var(--dba-blue); text-decoration: none; background: none; border: none;
+  padding: 0; cursor: pointer;
+}
+.st-integration-edit:hover { text-decoration: underline; }
+.h-toggle-wrap input:disabled + .h-toggle { opacity: .4; cursor: not-allowed; }
+
+.st-em-panel-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.st-em-scroll {
+  max-height: 62vh; overflow-y: auto; padding-right: 2px;
+}
+.st-em-footer {
+  position: sticky; bottom: -1px; background: var(--dba-bg-card);
+  border-top: 1px solid var(--dba-border); margin-top: 14px; padding: 12px 0 2px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.st-em-link-btn {
+  background: none; border: none; padding: 0; color: var(--dba-blue); font-size: 10px;
+  text-decoration: underline; cursor: pointer;
+}
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+}
+
+.st-section-sub {
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--dba-text-4); margin-bottom: 8px;
+}
+.st-em-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px;
+}
+@media (max-width: 640px) {
+  .st-em-grid { grid-template-columns: 1fr; }
+  .st-em-footer { flex-direction: column; align-items: stretch; }
+  .st-em-footer #em-test-recipient { max-width: none; }
+}
+.st-em-field .form-label { font-size: 11px; color: var(--dba-text-3); margin-bottom: 3px; }
+.st-em-warning {
+  background: var(--dba-amber-bg); border: 1px solid rgba(217,119,6,.3); color: var(--dba-amber);
+  border-radius: 7px; padding: 8px 12px; font-size: 12px; margin-bottom: 12px; display: flex; gap: 7px; align-items: center;
 }
 </style>
 <script>
@@ -142,6 +400,212 @@ function stSelectContrast(contrast) {
   const theme = activeSwatch ? activeSwatch.dataset.theme : 'light';
   stApply(theme, contrast);
   stSave(theme, contrast);
+}
+
+/* ---------------------------------------------------------------------
+ * Outbound Email integration (Settings -> Integrations)
+ * ------------------------------------------------------------------- */
+var emDirty = false;
+
+var EM_PRESETS = {
+  m365:  {host: 'smtp.office365.com', port: 587, security: 'starttls', auth: true},
+  gmail: {host: 'smtp.gmail.com',     port: 587, security: 'starttls', auth: true},
+};
+var EM_SES_PORT = 587;
+var EM_SES_SECURITY = 'starttls';
+
+function emTogglePanel() {
+  const panel = document.getElementById('em-panel');
+  const btn = document.getElementById('em-toggle-btn');
+  if (!panel) return;
+  const opening = (panel.style.display === 'none');
+  panel.style.display = opening ? 'block' : 'none';
+  panel.setAttribute('aria-hidden', opening ? 'false' : 'true');
+  if (btn) btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+}
+
+function emMarkDirty() {
+  emDirty = true;
+  const w = document.getElementById('em-unsaved-warning');
+  if (w) w.style.display = 'flex';
+}
+
+function emClearDirty() {
+  emDirty = false;
+  const w = document.getElementById('em-unsaved-warning');
+  if (w) w.style.display = 'none';
+}
+
+function emApplyAuthPreset(required) {
+  const authEl = document.getElementById('em-auth-required');
+  authEl.checked = required;
+  emAuthRequiredChanged();
+}
+
+function emProviderChanged() {
+  const provider = document.getElementById('em-provider').value;
+  document.getElementById('em-ses-region-field').style.display = (provider === 'ses') ? '' : 'none';
+
+  if (provider === 'ses') {
+    document.getElementById('em-smtp-port').value = EM_SES_PORT;
+    document.getElementById('em-security').value = EM_SES_SECURITY;
+    emApplyAuthPreset(true);
+    emSesRegionChanged();
+  } else if (EM_PRESETS[provider]) {
+    const p = EM_PRESETS[provider];
+    document.getElementById('em-smtp-host').value = p.host;
+    document.getElementById('em-smtp-port').value = p.port;
+    document.getElementById('em-security').value = p.security;
+    emApplyAuthPreset(p.auth);
+  }
+  // 'custom': no preset — leave existing field values (including host)
+  // and the SMTP password untouched.
+}
+
+function emSesRegionChanged() {
+  const region = document.getElementById('em-ses-region').value;
+  document.getElementById('em-smtp-host').value = 'email-smtp.' + region + '.amazonaws.com';
+}
+
+function emAuthRequiredChanged() {
+  const required = document.getElementById('em-auth-required').checked;
+  document.getElementById('em-username-field').style.opacity = required ? '1' : '.5';
+  document.getElementById('em-password-field').style.opacity = required ? '1' : '.5';
+}
+
+function emClearPassword() {
+  document.getElementById('em-smtp-password').value = '';
+  document.getElementById('em-smtp-password').dataset.clear = '1';
+  emMarkDirty();
+  emShowResult('Stored password will be cleared on Save.', false);
+}
+
+function emShowResult(msg, isError) {
+  const el = document.getElementById('em-action-result');
+  if (!el) return;
+  el.style.color = isError ? 'var(--dba-red)' : 'var(--dba-green)';
+  el.textContent = msg;
+}
+
+function emCollectPayload() {
+  const passwordEl = document.getElementById('em-smtp-password');
+  return {
+    enabled: document.getElementById('em-card-toggle').checked,
+    provider: document.getElementById('em-provider').value,
+    smtp_host: document.getElementById('em-smtp-host').value.trim(),
+    smtp_port: document.getElementById('em-smtp-port').value,
+    security: document.getElementById('em-security').value,
+    auth_required: document.getElementById('em-auth-required').checked,
+    smtp_username: document.getElementById('em-smtp-username').value.trim(),
+    smtp_password: passwordEl.value,
+    clear_password: passwordEl.dataset.clear === '1',
+    from_email: document.getElementById('em-from-email').value.trim(),
+    from_name: document.getElementById('em-from-name').value.trim(),
+    app_base_url: document.getElementById('em-app-base-url').value.trim(),
+    password_reset_expiry_minutes: document.getElementById('em-reset-expiry').value,
+    account_setup_expiry_minutes: document.getElementById('em-setup-expiry').value,
+    rate_limit_per_minute: document.getElementById('em-rate-limit').value,
+    per_recipient_cooldown_minutes: document.getElementById('em-cooldown').value,
+  };
+}
+
+function emApplyBadge(label, variant) {
+  const cls = variant === 'ok' ? 'dba-badge-g' : (variant === 'error' ? 'dba-badge-r' : 'dba-badge-a');
+  ['em-card-badge', 'em-panel-badge'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = cls;
+    el.textContent = label;
+  });
+  const warn = document.getElementById('em-incomplete-warning');
+  if (warn) warn.style.display = (variant === 'error') ? 'flex' : 'none';
+}
+
+function emApplyConfiguredState(configured) {
+  const toggle = document.getElementById('em-card-toggle');
+  const hint = document.getElementById('em-toggle-hint');
+  const toggleLabel = document.getElementById('em-toggle-btn-label');
+  const wrap = toggle.closest('.h-toggle-wrap');
+  toggle.disabled = !configured;
+  toggle.removeAttribute('aria-describedby');
+  if (configured) {
+    if (wrap) wrap.title = 'Enable outbound email delivery';
+  } else {
+    toggle.checked = false;
+    toggle.setAttribute('aria-describedby', 'em-toggle-hint');
+    if (wrap) wrap.title = 'Save a valid configuration before enabling';
+  }
+  if (hint) hint.style.display = configured ? 'none' : 'block';
+  if (toggleLabel) toggleLabel.textContent = configured ? 'Edit config' : 'Configure';
+}
+
+function emSetButtonLoading(btn, loadingText) {
+  if (!btn) return function () {};
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = loadingText;
+  return function restore() {
+    btn.disabled = false;
+    btn.textContent = originalText;
+  };
+}
+
+function emSave() {
+  const payload = emCollectPayload();
+  const restore = emSetButtonLoading(document.getElementById('em-save-btn'), 'Saving…');
+  fetch('/settings/api/email', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  })
+  .then(r => r.json().then(data => ({status: r.status, data: data})))
+  .then(({status, data}) => {
+    restore();
+    if (status !== 200 || !data.ok) {
+      emShowResult(data.message || 'Save failed.', true);
+      return;
+    }
+    emClearDirty();
+    document.getElementById('em-smtp-password').value = '';
+    document.getElementById('em-smtp-password').dataset.clear = '0';
+    document.getElementById('em-smtp-password').placeholder = data.has_credential ? 'Password saved' : '(not set)';
+    emApplyBadge(data.status_label, data.status_variant);
+    emApplyConfiguredState(!!data.configured);
+    emShowResult('Email settings saved.', false);
+  })
+  .catch(() => { restore(); emShowResult('Save request failed.', true); });
+}
+
+function emTestConnection() {
+  if (emDirty) { emShowResult('Save changes before testing.', true); return; }
+  const restore = emSetButtonLoading(document.getElementById('em-test-conn-btn'), 'Testing…');
+  emShowResult('Testing connection…', false);
+  fetch('/settings/api/email/test-connection', {method: 'POST'})
+  .then(r => r.json())
+  .then(data => { restore(); emShowResult(data.message, !data.ok); })
+  .catch(() => { restore(); emShowResult('Test connection request failed.', true); });
+}
+
+function emSendTest() {
+  if (emDirty) { emShowResult('Save changes before testing.', true); return; }
+  const to = document.getElementById('em-test-recipient').value.trim();
+  if (!to) { emShowResult('Enter a test recipient address first.', true); return; }
+  const restore = emSetButtonLoading(document.getElementById('em-send-test-btn'), 'Sending…');
+  emShowResult('Sending test email…', false);
+  fetch('/settings/api/email/test-send', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({to: to}),
+  })
+  .then(r => r.json())
+  .then(data => { restore(); emShowResult(data.message, !data.ok); })
+  .catch(() => { restore(); emShowResult('Send test email request failed.', true); });
+}
+
+if (document.getElementById('em-panel')) {
+  emAuthRequiredChanged();
+  const initialProvider = document.getElementById('em-provider').value;
+  document.getElementById('em-ses-region-field').style.display = (initialProvider === 'ses') ? '' : 'none';
 }
 </script>
 {% endblock %}

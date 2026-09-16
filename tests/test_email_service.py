@@ -51,8 +51,39 @@ def fake_smtp(monkeypatch):
     return _FakeSMTP
 
 
+_LEGACY_MAIL_FIELD_MAP = {
+    "MAIL_ENABLED": "enabled",
+    "MAIL_SERVER": "smtp_host",
+    "MAIL_PORT": "smtp_port",
+    "MAIL_USERNAME": "smtp_username",
+    "MAIL_DEFAULT_SENDER": "from_email",
+    "MAIL_DEFAULT_SENDER_NAME": "from_name",
+}
+
+
 def _configure_mail(app, **overrides):
-    cfg = {
+    """
+    Persists an EmailSettings row (the source of truth as of the
+    Outbound Email integration UI — see app/services/email_service.py's
+    get_settings()) rather than app.config, which email_service no
+    longer reads for these values. Kept as a drop-in replacement for the
+    pre-UI version of this helper: every existing caller across the test
+    suite keeps using the legacy MAIL_* kwarg names unchanged.
+
+    Also accepts direct EmailSettings field names (e.g. app_base_url=...,
+    rate_limit_per_minute=...) for tests that need the new, UI-only
+    settings this legacy vocabulary doesn't cover.
+
+    Rate limiting defaults to fully disabled here (0/0) — the pre-existing
+    test suite was written before rate limiting existed and assumes
+    unlimited sends; dedicated rate-limit tests override these two
+    fields explicitly to exercise that behavior.
+    """
+    from app.extensions import db as _db
+    from app.models.email_settings import EmailSettings
+    from app.services.crypto_service import encrypt_password
+
+    defaults = {
         "MAIL_ENABLED": True,
         "MAIL_SERVER": "smtp.example.com",
         "MAIL_PORT": 587,
@@ -62,16 +93,47 @@ def _configure_mail(app, **overrides):
         "MAIL_PASSWORD": "super-secret-smtp-password",
         "MAIL_DEFAULT_SENDER": "no-reply@example.com",
         "MAIL_DEFAULT_SENDER_NAME": "DBA Tool",
-        "MAIL_CONNECT_TIMEOUT_SECONDS": 10,
     }
-    cfg.update(overrides)
-    app.config.update(cfg)
+    merged = dict(defaults)
+    merged.update({k: v for k, v in overrides.items() if k in defaults})
+
+    with app.app_context():
+        settings = EmailSettings.query.first()
+        if not settings:
+            settings = EmailSettings()
+            _db.session.add(settings)
+
+        for legacy_key, attr in _LEGACY_MAIL_FIELD_MAP.items():
+            setattr(settings, attr, merged[legacy_key])
+
+        use_tls = merged["MAIL_USE_TLS"]
+        use_ssl = merged["MAIL_USE_SSL"]
+        settings.security = "ssl" if use_ssl else ("starttls" if use_tls else "none")
+        settings.auth_required = bool(merged["MAIL_USERNAME"])
+
+        password = merged["MAIL_PASSWORD"]
+        settings.smtp_password_encrypted = encrypt_password(password) if password else None
+
+        settings.rate_limit_per_minute = overrides.get("rate_limit_per_minute", 0)
+        settings.per_recipient_cooldown_minutes = overrides.get("per_recipient_cooldown_minutes", 0)
+
+        # Direct EmailSettings-field overrides (new-style), for anything
+        # the legacy MAIL_* vocabulary above doesn't cover.
+        for key, value in overrides.items():
+            if key not in defaults and key not in (
+                "rate_limit_per_minute", "per_recipient_cooldown_minutes",
+            ) and hasattr(EmailSettings, key):
+                setattr(settings, key, value)
+
+        _db.session.commit()
 
 
 # ── 1. mail disabled behavior ──────────────────────────────────────────
 
 def test_mail_disabled_skips_send_without_error(app):
-    app.config["MAIL_ENABLED"] = False
+    # TestingConfig defaults MAIL_ENABLED=False, and get_settings() seeds a
+    # fresh EmailSettings row from that on first access — no _configure_mail
+    # call needed to exercise the disabled path.
     with app.app_context():
         result = email_service.send_email("user@example.com", "Subject", "Body")
     assert result.sent is False
@@ -86,7 +148,7 @@ def test_missing_mail_server_is_controlled_config_error(app, fake_smtp):
     with app.app_context():
         result = email_service.send_email("user@example.com", "Subject", "Body")
     assert result.sent is False
-    assert "MAIL_SERVER" in result.error
+    assert "SMTP Host" in result.error
     assert fake_smtp.instances == []  # never attempted a connection
 
 
@@ -95,7 +157,7 @@ def test_missing_default_sender_is_controlled_config_error(app, fake_smtp):
     with app.app_context():
         result = email_service.send_email("user@example.com", "Subject", "Body")
     assert result.sent is False
-    assert "MAIL_DEFAULT_SENDER" in result.error
+    assert "From Email" in result.error
 
 
 def test_out_of_range_port_is_controlled_config_error(app, fake_smtp):
@@ -103,7 +165,7 @@ def test_out_of_range_port_is_controlled_config_error(app, fake_smtp):
     with app.app_context():
         result = email_service.send_email("user@example.com", "Subject", "Body")
     assert result.sent is False
-    assert "MAIL_PORT" in result.error
+    assert "SMTP Port" in result.error
     assert fake_smtp.instances == []
 
 
@@ -144,13 +206,22 @@ def test_ssl_uses_smtp_ssl_and_skips_starttls(app, fake_smtp, monkeypatch):
 
 
 # ── 5. invalid TLS+SSL combination ─────────────────────────────────────
+#
+# The persisted "Security" field (STARTTLS / SSL / None — see
+# app/models/email_settings.py's SECURITY_MODES) structurally replaces the
+# old independent MAIL_USE_TLS/MAIL_USE_SSL booleans: a security dropdown
+# can only ever hold exactly one value, so "both enabled at once" simply
+# can't be represented any more (that invalid state is now prevented by
+# the schema itself, not just by a runtime check). What remains checkable
+# is an invalid/garbage security value — the equivalent fail-closed
+# behavior for this new representation.
 
-def test_tls_and_ssl_both_enabled_rejected(app, fake_smtp):
-    _configure_mail(app, MAIL_USE_TLS=True, MAIL_USE_SSL=True)
+def test_invalid_security_mode_rejected(app, fake_smtp):
+    _configure_mail(app, security="both")
     with app.app_context():
         result = email_service.send_email("user@example.com", "Subject", "Body")
     assert result.sent is False
-    assert "cannot both be enabled" in result.error
+    assert "Invalid security mode" in result.error
     assert fake_smtp.instances == []
 
 

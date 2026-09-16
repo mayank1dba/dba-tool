@@ -76,8 +76,7 @@ def test_reset_token_not_logged(app, db, fake_smtp, caplog):
 # ── 24. Host-header manipulation cannot alter a trusted reset URL ────────
 
 def test_host_header_cannot_override_configured_app_base_url(app, db, fake_smtp):
-    _configure_mail(app, )
-    app.config["APP_BASE_URL"] = "https://trusted.dba-tool.example.com"
+    _configure_mail(app, app_base_url="https://trusted.dba-tool.example.com")
     _make_user(app, db)
     client = app.test_client()
     client.post("/forgot-password", data={"email": "fpuser@example.com"},
@@ -90,8 +89,7 @@ def test_host_header_cannot_override_configured_app_base_url(app, db, fake_smtp)
 
 
 def test_malformed_app_base_url_falls_back_to_request_host(app, db, fake_smtp):
-    _configure_mail(app)
-    app.config["APP_BASE_URL"] = "evil.example.com"  # no scheme — not a trusted absolute URL
+    _configure_mail(app, app_base_url="evil.example.com")  # no scheme — not a trusted absolute URL
     _make_user(app, db)
     client = app.test_client()
     client.post("/forgot-password", data={"email": "fpuser@example.com"})
@@ -101,8 +99,7 @@ def test_malformed_app_base_url_falls_back_to_request_host(app, db, fake_smtp):
 
 
 def test_host_header_used_only_when_app_base_url_unset(app, db, fake_smtp):
-    _configure_mail(app)
-    app.config["APP_BASE_URL"] = ""
+    _configure_mail(app, app_base_url="")
     _make_user(app, db)
     client = app.test_client()
     client.post("/forgot-password", data={"email": "fpuser@example.com"},
