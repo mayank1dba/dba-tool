@@ -192,15 +192,18 @@ def get_status(settings: EmailSettings | None = None) -> str:
 def describe_status(settings: EmailSettings | None = None) -> tuple[str, str, bool]:
     """
     (label, variant, configured) for the Outbound Email integration
-    card/panel badge — exactly three possible labels, per the UI spec:
+    card/modal badge — four possible labels:
 
-      "Not configured"    — no valid config saved yet; toggle must stay
-                             disabled client-side until this changes.
-      "Configured"         — a valid config is saved, independent of
-                             whether delivery is currently on or off.
-      "Configuration error" — delivery is turned on but the saved config
-                             is no longer resolvable (e.g. FERNET_KEY
-                             rotated, host cleared via direct API use).
+      "Not configured"      — no valid config saved yet; the card toggle
+                               opens the setup modal instead of enabling.
+      "Configured"           — a valid config is saved AND delivery is on.
+      "Configured • Disabled" — a valid config is saved but delivery is
+                               currently switched off; config/credentials
+                               are preserved, not deleted.
+      "Configuration error"  — delivery is turned on but the saved config
+                               is no longer resolvable (e.g. FERNET_KEY
+                               rotated, or an existing config broken via
+                               direct API use).
 
     variant is one of 'neutral' | 'ok' | 'error', for badge styling.
     """
@@ -210,7 +213,22 @@ def describe_status(settings: EmailSettings | None = None) -> tuple[str, str, bo
         if settings.enabled:
             return "Configuration error", "error", False
         return "Not configured", "neutral", False
-    return "Configured", "ok", True
+    if settings.enabled:
+        return "Configured", "ok", True
+    return "Configured • Disabled", "neutral", True
+
+
+def get_config_error(settings: EmailSettings | None = None) -> str | None:
+    """The specific validation error message if `settings` doesn't
+    resolve to a usable SMTP config, else None. Used to gate "Save &
+    Enable" (an incomplete config must never be persisted as enabled)
+    and the card's direct enable-toggle path."""
+    settings = settings or get_settings()
+    try:
+        _resolve_config(settings)
+        return None
+    except EmailConfigError as exc:
+        return str(exc)
 
 
 # ── Rate limiting (application-generated email only) ────────────────────
@@ -322,14 +340,19 @@ def send_email(to: str, subject: str, body: str) -> MailResult:
     return _send_application_email(to, subject, body)
 
 
-def test_connection() -> ConnectionTestResult:
+def test_connection(settings: EmailSettings | None = None) -> ConnectionTestResult:
     """
-    ADMIN-only SMTP connectivity check using SAVED settings — connects,
-    STARTTLS/SSL-negotiates, authenticates if configured, then closes
-    without sending a message. Bypasses the enabled gate and the rate
-    limiter (not an application email).
+    ADMIN-only SMTP connectivity check — connects, STARTTLS/SSL-
+    negotiates, authenticates if configured, then closes without sending
+    a message. Bypasses the enabled gate and the rate limiter (not an
+    application email).
+
+    `settings` defaults to the saved row, but callers (the Outbound
+    Email config modal) may pass a transient, never-persisted draft built
+    from the form's current values — so an admin can test a brand-new,
+    not-yet-saved configuration before committing to it.
     """
-    settings = get_settings()
+    settings = settings or get_settings()
     try:
         cfg = _resolve_config(settings)
     except EmailConfigError as exc:
@@ -386,12 +409,13 @@ def send_password_reset_email(*, to: str, username: str, reset_url: str,
     return _send_application_email(to, subject, body)
 
 
-def send_test_email(to: str) -> MailResult:
-    """ADMIN-only test send — uses SAVED settings, bypasses the enabled
-    gate and the rate limiter (see test_connection's docstring)."""
+def send_test_email(to: str, settings: EmailSettings | None = None) -> MailResult:
+    """ADMIN-only test send — bypasses the enabled gate and the rate
+    limiter. `settings` defaults to the saved row; see test_connection's
+    docstring for the draft/dry-run use case."""
     subject = "DBA Tool — test email"
     body = (
         "This is a test email confirming your DBA Tool SMTP configuration "
         "is working correctly."
     )
-    return _send_raw(to, subject, body, get_settings())
+    return _send_raw(to, subject, body, settings or get_settings())
