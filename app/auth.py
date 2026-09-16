@@ -9,14 +9,11 @@ Provides:
 """
 
 import logging
-import os
 import secrets
-import smtplib
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 from functools import wraps
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 from flask_login import (
     LoginManager,
     current_user,
@@ -26,14 +23,42 @@ from flask_login import (
 )
 
 from app.extensions import db
-from app.models.tool_user import ToolRole, ToolUser
+from app.models.tool_user import ToolRole, ToolUser, validate_password_policy
+from app.services.email_service import send_password_reset_email
 
 auth_bp = Blueprint("auth", __name__)
 logger = logging.getLogger(__name__)
 
-RESET_TOKEN_TTL = timedelta(hours=1)
 RESET_RATE_LIMIT_WINDOW = timedelta(hours=1)
 RESET_RATE_LIMIT_MAX = 3
+
+
+def _reset_token_ttl() -> timedelta:
+    return timedelta(minutes=current_app.config.get("PASSWORD_RESET_EXPIRY_MINUTES", 60))
+
+
+def _build_trusted_url(path: str) -> str:
+    """
+    Build an absolute URL for a security-sensitive link (password reset /
+    account setup) from the trusted, server-side-configured APP_BASE_URL
+    whenever it's set — never from the request's Host header, which is
+    attacker-controllable (Host-header poisoning of a reset link an admin
+    or victim then clicks). Falls back to the incoming request's own
+    host/scheme only when APP_BASE_URL is not configured — acceptable for
+    single-origin local dev, not for anything reachable through an
+    unpinned reverse proxy (see the change set report's Host-header note).
+    """
+    base = current_app.config.get("APP_BASE_URL")
+    # Only trust it if it actually looks like an absolute http(s) origin —
+    # guards against a misconfigured value (e.g. a bare hostname with no
+    # scheme, or a stray leading "//") silently producing a scheme-relative
+    # or malformed link; falls back to the request-derived origin instead,
+    # exactly as if APP_BASE_URL had been left unset.
+    if base and base.startswith(("http://", "https://")):
+        return f"{base}{path}"
+    scheme = "https" if request.is_secure else request.scheme
+    return f"{scheme}://{request.host}{path}"
+
 
 login_manager = LoginManager()
 
@@ -93,8 +118,14 @@ def login():
         password = request.form.get("password", "")
         remember = bool(request.form.get("remember"))
 
+        # Email is normalized (trim + lowercase) at every write path as of
+        # this change set (see tool_user.normalize_email) — matching it
+        # case-insensitively here too means a user who signs in with the
+        # email address they were invited at, typed in whatever case,
+        # still matches. Username matching stays exact/case-sensitive,
+        # unchanged from before.
         user = ToolUser.query.filter(
-            (ToolUser.username == username) | (ToolUser.email == username)
+            (ToolUser.username == username) | (db.func.lower(ToolUser.email) == username.lower())
         ).first()
 
         if user and user.is_active and user.check_password(password):
@@ -125,50 +156,6 @@ def logout():
 
 # ── Forgot / reset password ───────────────────────────────────────────
 
-def _send_reset_email(user: ToolUser, reset_url: str) -> None:
-    """
-    Sends the reset link by email if MAIL_SERVER is configured; otherwise
-    logs it as a WARNING so an admin can hand it to the user directly —
-    same "degrade gracefully when optional config is absent" pattern as
-    PMM_API_KEY elsewhere in this app. Never raises: a mail failure must
-    not surface anything different to the caller than "no mail configured"
-    would (both are logged, both let the generic success flash proceed).
-    """
-    mail_server = os.environ.get("MAIL_SERVER")
-    if not mail_server:
-        logger.warning("MAIL_SERVER not configured — password reset link for %s: %s",
-                        user.username, reset_url)
-        return
-
-    mail_port = int(os.environ.get("MAIL_PORT", "587"))
-    mail_username = os.environ.get("MAIL_USERNAME")
-    mail_password = os.environ.get("MAIL_PASSWORD")
-    mail_from = os.environ.get("MAIL_FROM", mail_username or "no-reply@dba-tool")
-    mail_use_tls = os.environ.get("MAIL_USE_TLS", "true").lower() not in ("false", "0", "no")
-
-    msg = EmailMessage()
-    msg["Subject"] = "DBA Ops Tool — password reset"
-    msg["From"] = mail_from
-    msg["To"] = user.email
-    msg.set_content(
-        f"Hi {user.username},\n\n"
-        f"A password reset was requested for your DBA Ops Tool account.\n"
-        f"Reset your password here (valid for 1 hour):\n\n{reset_url}\n\n"
-        f"If you didn't request this, you can safely ignore this email."
-    )
-
-    try:
-        with smtplib.SMTP(mail_server, mail_port, timeout=10) as smtp:
-            if mail_use_tls:
-                smtp.starttls()
-            if mail_username:
-                smtp.login(mail_username, mail_password or "")
-            smtp.send_message(msg)
-    except Exception:  # noqa: BLE001
-        logger.exception("Failed to send password reset email to %s — reset link: %s",
-                          user.email, reset_url)
-
-
 @auth_bp.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
     if request.method == "POST":
@@ -188,20 +175,33 @@ def forgot_password():
                     user.reset_request_count += 1
 
             if allowed:
+                # Overwriting reset_token here — rather than appending a
+                # second record — is what makes any previously-issued
+                # token for this user single-use-by-construction: once a
+                # new one is generated, the old string no longer matches
+                # any row and reset_password() below rejects it outright.
                 user.reset_token = secrets.token_urlsafe(32)
-                user.reset_token_expiry = now + RESET_TOKEN_TTL
+                ttl = _reset_token_ttl()
+                user.reset_token_expiry = now + ttl
                 db.session.commit()
 
-                server_host = os.environ.get("SERVER_HOST") or request.host
-                scheme = "https" if request.is_secure or os.environ.get("SERVER_HOST") else request.scheme
-                reset_url = f"{scheme}://{server_host}{url_for('auth.reset_password', token=user.reset_token)}"
-                _send_reset_email(user, reset_url)
+                reset_url = _build_trusted_url(url_for("auth.reset_password", token=user.reset_token))
+                result = send_password_reset_email(
+                    to=user.email, username=user.username, reset_url=reset_url,
+                    expiry_hours=ttl.total_seconds() / 3600,
+                )
+                if not result.sent:
+                    # Operator-safe: reason only ("disabled" / config error /
+                    # SMTP failure), never the token or reset_url itself.
+                    logger.warning("Password reset email not delivered for %s: %s",
+                                   user.username, result.skipped_reason or result.error)
             else:
                 logger.warning("Password reset rate limit hit for %s", user.username)
                 db.session.commit()
 
         # Always the same response, whether the email matched a real,
-        # active user or not — never reveal which via timing or wording.
+        # active user or not — never reveal which via timing or wording
+        # (account-enumeration prevention).
         flash("If that email is registered, a password reset link has been sent.", "info")
         return redirect(url_for("auth.login"))
 
@@ -220,17 +220,18 @@ def reset_password(token):
     if request.method == "POST":
         password = request.form.get("password", "")
         confirm = request.form.get("confirm_password", "")
-        error = None
 
-        if len(password) < 8:
-            error = "Password must be at least 8 characters."
-        elif password != confirm:
+        error = validate_password_policy(password)
+        if not error and password != confirm:
             error = "Passwords do not match."
 
         if error:
             return render_template("auth/reset_password.html", token=token, error=error)
 
         user.set_password(password)
+        # Single-use: cleared immediately on success, so replaying the
+        # same POST (or a captured/logged copy of the URL) can never
+        # reset the password a second time.
         user.reset_token = None
         user.reset_token_expiry = None
         db.session.commit()
@@ -238,6 +239,40 @@ def reset_password(token):
         return redirect(url_for("auth.login"))
 
     return render_template("auth/reset_password.html", token=token, error=None)
+
+
+# ── Change password (authenticated self-service) ──────────────────────
+
+@auth_bp.route("/change-password", methods=["GET", "POST"])
+@login_required
+def change_password():
+    if request.method == "POST":
+        current_password = request.form.get("current_password", "")
+        new_password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+
+        error = None
+        if not current_user.check_password(current_password):
+            error = "Current password is incorrect."
+        elif not (error := validate_password_policy(new_password)):
+            if new_password != confirm_password:
+                error = "New password and confirmation do not match."
+            elif current_user.check_password(new_password):
+                error = "New password must be different from your current password."
+
+        if error:
+            return render_template("auth/change_password.html", error=error)
+
+        # current_user is the authenticated ToolUser row itself (Flask-
+        # Login's proxy), so this mutates and commits the real record —
+        # a user can only ever reach this branch as themselves, there is
+        # no user-id/username input anywhere on this form to tamper with.
+        current_user.set_password(new_password)
+        db.session.commit()
+        flash("Your password has been changed.", "success")
+        return redirect(url_for("settings.index"))
+
+    return render_template("auth/change_password.html", error=None)
 
 
 # ── Init helper ──────────────────────────────────────────────────────

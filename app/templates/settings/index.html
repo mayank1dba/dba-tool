@@ -46,6 +46,19 @@
   </div>
 </div>
 
+<div class="dba-section-label">Security</div>
+<div class="dba-metric-card mb-3">
+  <div class="d-flex align-items-center justify-content-between">
+    <div>
+      <div style="font-size:13px;font-weight:500;color:var(--dba-text-1)">Password</div>
+      <div style="font-size:12px;color:var(--dba-text-3)">Change the password for your own account.</div>
+    </div>
+    <a href="{{ url_for('auth.change_password') }}" class="btn btn-sm btn-outline-secondary">
+      <i class="ti ti-key" aria-hidden="true"></i> Change password
+    </a>
+  </div>
+</div>
+
 <div id="st-toast" class="st-toast" style="display:none"></div>
 {% endblock %}
 

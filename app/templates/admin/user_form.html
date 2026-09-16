@@ -42,12 +42,21 @@
             </div>
             <div class="col-md-6">
                 <label class="form-label">
-                    Password {% if action == 'edit' %}<span style="font-weight:400;color:var(--dba-text-4)">(leave blank to keep current)</span>{% else %}*{% endif %}
+                    Password
+                    {% if action == 'edit' %}
+                    <span style="font-weight:400;color:var(--dba-text-4)">(leave blank to keep current)</span>
+                    {% elif mail_enabled %}
+                    <span style="font-weight:400;color:var(--dba-text-4)">(leave blank to email a setup link instead)</span>
+                    {% endif %}
                 </label>
                 <input type="password" name="password" class="form-control"
-                       {% if action == 'new' %}required{% endif %}
-                       placeholder="{{ '••••••••' if action == 'edit' else 'Minimum 8 characters' }}"
+                       placeholder="{{ '••••••••' if action == 'edit' else 'Minimum 8 characters, or leave blank' }}"
                        autocomplete="new-password">
+                {% if action == 'new' and not mail_enabled %}
+                <div class="form-text" style="font-size:10px">
+                    Email delivery is disabled (MAIL_ENABLED=false) — a password is required.
+                </div>
+                {% endif %}
             </div>
             <div class="col-12">
                 <div class="form-check">

@@ -126,6 +126,42 @@ class BaseConfig:
     # value must never be derived from request data (see ssh_service.py).
     SSH_KNOWN_HOSTS_FILE = os.environ.get("SSH_KNOWN_HOSTS_FILE") or None
 
+    # --- Outbound email (account onboarding / password reset) --------------
+    # MAIL_ENABLED=false (the default) is a legitimate, fully-supported mode
+    # for dev/test/air-gapped deployments — see app/services/email_service.py
+    # for exactly what degrades (nothing pretends to have sent an email; the
+    # caller always gets back a MailResult it can act on). It is NOT read as
+    # a fallback anywhere — an unset/false value always means "don't send."
+    MAIL_ENABLED = os.environ.get("MAIL_ENABLED", "false").lower() == "true"
+    MAIL_SERVER  = os.environ.get("MAIL_SERVER", "")
+    MAIL_PORT    = int(os.environ.get("MAIL_PORT", 587))
+    # TLS (STARTTLS on a plaintext-then-upgraded connection) and SSL
+    # (SMTPS, encrypted from the first byte) are mutually exclusive —
+    # email_service.py rejects MAIL_USE_TLS=true + MAIL_USE_SSL=true as a
+    # configuration error rather than silently picking one.
+    MAIL_USE_TLS = os.environ.get("MAIL_USE_TLS", "true").lower() == "true"
+    MAIL_USE_SSL = os.environ.get("MAIL_USE_SSL", "false").lower() == "true"
+    MAIL_USERNAME = os.environ.get("MAIL_USERNAME", "")
+    MAIL_PASSWORD = os.environ.get("MAIL_PASSWORD", "")
+    MAIL_DEFAULT_SENDER      = os.environ.get("MAIL_DEFAULT_SENDER", "")
+    MAIL_DEFAULT_SENDER_NAME = os.environ.get("MAIL_DEFAULT_SENDER_NAME", "DBA Tool")
+    MAIL_CONNECT_TIMEOUT_SECONDS = int(os.environ.get("MAIL_CONNECT_TIMEOUT_SECONDS", 10))
+
+    # --- Trusted application origin -----------------------------------------
+    # Used to build security-sensitive links (password reset / account setup)
+    # instead of the request's Host header, which is attacker-controlled and
+    # must never be trusted for that purpose once this is configured. Empty
+    # by default (falls back to the incoming request's own host — fine for
+    # local dev over a single known origin, not safe behind an unpinned
+    # reverse proxy — see app/auth.py::_build_trusted_url).
+    APP_BASE_URL = os.environ.get("APP_BASE_URL", "").rstrip("/")
+
+    # --- Password reset / account setup token lifetime ----------------------
+    PASSWORD_RESET_EXPIRY_MINUTES = int(os.environ.get("PASSWORD_RESET_EXPIRY_MINUTES", 60))
+    # Longer than a reset link by default: an admin-issued invite is often
+    # not opened the same day, unlike a reset the user just requested.
+    ACCOUNT_SETUP_EXPIRY_MINUTES = int(os.environ.get("ACCOUNT_SETUP_EXPIRY_MINUTES", 60 * 24))
+
 
 class DevelopmentConfig(BaseConfig):
     ENV_NAME = "development"
@@ -151,6 +187,18 @@ class TestingConfig(BaseConfig):
     # whatever SSH_HOST_KEY_POLICY happens to be set on the host/CI runner.
     SSH_HOST_KEY_POLICY = "strict"
     SSH_KNOWN_HOSTS_FILE = None
+    # Same determinism rationale as SSH_HOST_KEY_POLICY above: the test
+    # suite must never depend on whatever MAIL_*/APP_BASE_URL happen to be
+    # set on the host/CI runner, and must never attempt a real SMTP send.
+    MAIL_ENABLED = False
+    MAIL_SERVER = ""
+    MAIL_USERNAME = ""
+    MAIL_PASSWORD = ""
+    MAIL_DEFAULT_SENDER = "no-reply@dba-tool.test"
+    MAIL_DEFAULT_SENDER_NAME = "DBA Tool"
+    APP_BASE_URL = "http://testserver"
+    PASSWORD_RESET_EXPIRY_MINUTES = 60
+    ACCOUNT_SETUP_EXPIRY_MINUTES = 1440
 
 
 _CONFIG_MAP = {

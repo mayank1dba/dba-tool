@@ -11,12 +11,49 @@ Passwords are hashed with werkzeug's pbkdf2:sha256 (256 000 iterations).
 """
 
 import enum
+import re
 from datetime import datetime
 
 from flask_login import UserMixin
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.extensions import db
+
+# Deliberately permissive shape check (not a full RFC 5322 parser) — good
+# enough to reject obvious typos/garbage without rejecting a legitimate
+# address a stricter regex might miss.
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# The ONE password policy for this app — applied identically everywhere a
+# password is set (admin create/edit, self-service reset, self-service
+# change). This is the pre-existing policy (auth.py's reset_password route
+# already enforced "at least 8 characters" before this change set); nothing
+# stricter is introduced here, only centralized and applied consistently —
+# previously admin/routes.py's create/edit-user forms enforced no length
+# requirement at all.
+PASSWORD_MIN_LENGTH = 8
+
+
+def normalize_email(value: str | None) -> str:
+    """Trim + lowercase. Applied at every write path so 'Admin@X.com' and
+    'admin@x.com' can never become two different accounts/reset identities
+    going forward. Does not retroactively rewrite rows created before this
+    change set — see the email onboarding change set report."""
+    return (value or "").strip().lower()
+
+
+def is_valid_email(value: str) -> bool:
+    value = (value or "").strip()
+    return bool(value) and len(value) <= 255 and bool(_EMAIL_RE.match(value))
+
+
+def validate_password_policy(password: str) -> str | None:
+    """Return an error message if `password` violates policy, else None."""
+    if not password:
+        return "Password is required."
+    if len(password) < PASSWORD_MIN_LENGTH:
+        return f"Password must be at least {PASSWORD_MIN_LENGTH} characters."
+    return None
 
 
 class ToolRole(str, enum.Enum):

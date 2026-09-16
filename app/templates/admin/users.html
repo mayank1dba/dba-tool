@@ -19,6 +19,20 @@
 {% endfor %}
 {% endwith %}
 
+<div class="dba-metric-card mb-3" style="padding:14px 16px">
+    <div style="font-size:12px;font-weight:500;color:var(--dba-text-1);margin-bottom:8px">
+        SMTP configuration test
+    </div>
+    <div class="d-flex gap-2 align-items-center flex-wrap">
+        <input type="email" id="au-test-email-to" class="form-control form-control-sm"
+               style="max-width:260px" placeholder="you@example.com" value="{{ current_user.email }}">
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="auSendTestEmail()">
+            <i class="ti ti-mail" aria-hidden="true"></i> Send test email
+        </button>
+        <span id="au-test-email-result" style="font-size:12px"></span>
+    </div>
+</div>
+
 <div class="dba-metric-card" style="padding:0;overflow:hidden">
     <table class="table table-hover align-middle mb-0" style="font-size:12px">
         <thead>
@@ -74,6 +88,13 @@
                        class="btn btn-sm btn-outline-secondary py-0 px-2" title="Edit">
                         <i class="ti ti-pencil" style="font-size:12px" aria-hidden="true"></i>
                     </a>
+                    {% if user.is_active %}
+                    <form action="{{ url_for('admin.resend_setup_email', user_id=user.id) }}" method="post" class="d-inline">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2" title="Send setup/reset email">
+                            <i class="ti ti-mail" style="font-size:12px" aria-hidden="true"></i>
+                        </button>
+                    </form>
+                    {% endif %}
                     {% if user.id != current_user.id %}
                     <form action="{{ url_for('admin.delete_user', user_id=user.id) }}" method="post" class="d-inline"
                           onsubmit="return confirm('Delete user {{ user.username }}?');">
@@ -96,4 +117,29 @@
         <i class="ti ti-shield-lock" style="font-size:12px" aria-hidden="true"></i> View permission matrix →
     </a>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function auSendTestEmail() {
+  const to = document.getElementById('au-test-email-to').value.trim();
+  const resultEl = document.getElementById('au-test-email-result');
+  resultEl.style.color = 'var(--dba-text-3)';
+  resultEl.textContent = 'Sending…';
+  fetch('{{ url_for("admin.test_email") }}', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({to: to}),
+  })
+  .then(r => r.json())
+  .then(data => {
+    resultEl.style.color = data.ok ? 'var(--dba-green)' : 'var(--dba-red)';
+    resultEl.textContent = data.message;
+  })
+  .catch(() => {
+    resultEl.style.color = 'var(--dba-red)';
+    resultEl.textContent = 'Request failed.';
+  });
+}
+</script>
 {% endblock %}
