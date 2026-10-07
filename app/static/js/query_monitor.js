@@ -11,6 +11,10 @@
 
 const QM = { state: {}, checkedAt: {} };
 
+function qmCan(capability) {
+    return !!(typeof QM_CAPS !== "undefined" && QM_CAPS[capability]);
+}
+
 const DB_AV = {
     mysql:      { label: "M",  cls: "qm-av-mysql" },
     mariadb:    { label: "Ma", cls: "qm-av-mysql" },
@@ -417,21 +421,25 @@ function makeQueryRow(sid, row, dbType, w) {
     // Action buttons
     const acts = q("div", { cls: "qm-q-actions" });
 
-    if (dbType === "mongodb") {
-        acts.appendChild(makeKillBtn(sid, row.id, "soft", `Kill op ${row.id}`));
-    } else if (dbType === "postgresql") {
-        acts.appendChild(makeKillBtn(sid, row.id, "soft", `Cancel ${row.id}`));
-        acts.appendChild(makeKillBtn(sid, row.id, "hard", "Terminate", true));
-    } else {
-        acts.appendChild(makeKillBtn(sid, row.id, "soft", "Kill query"));
-        acts.appendChild(makeKillBtn(sid, row.id, "hard", "Kill conn", true));
+    if (qmCan("kill")) {
+        if (dbType === "mongodb") {
+            acts.appendChild(makeKillBtn(sid, row.id, "soft", `Kill op ${row.id}`));
+        } else if (dbType === "postgresql") {
+            acts.appendChild(makeKillBtn(sid, row.id, "soft", `Cancel ${row.id}`));
+            acts.appendChild(makeKillBtn(sid, row.id, "hard", "Terminate", true));
+        } else {
+            acts.appendChild(makeKillBtn(sid, row.id, "soft", "Kill query"));
+            acts.appendChild(makeKillBtn(sid, row.id, "hard", "Kill conn", true));
+        }
     }
 
     // Explain button
-    const expBtn = q("button", { cls: "qm-ebtn",
-        html: '<i class="ti ti-zoom-in" style="font-size:11px" aria-hidden="true"></i> Explain' });
-    expBtn.onclick = () => toggleExplain(sid, row, dbType, w);
-    acts.appendChild(expBtn);
+    if (qmCan("explain")) {
+        const expBtn = q("button", { cls: "qm-ebtn",
+            html: '<i class="ti ti-zoom-in" style="font-size:11px" aria-hidden="true"></i> Explain' });
+        expBtn.onclick = () => toggleExplain(sid, row, dbType, w);
+        acts.appendChild(expBtn);
+    }
 
     // Copy SQL / Copy command — label differs per engine
     const copyLabel = (row.command_doc && typeof row.command_doc === "object")
@@ -733,8 +741,10 @@ function renderBlocking(sid, data) {
         if (b.waiting_query) meta.appendChild(q("span", { cls: "text-muted", text: ` · waiting: ${b.waiting_query.substring(0, 100)}` }));
         card.appendChild(meta);
         const acts = q("div", { cls: "qm-block-actions" });
-        acts.appendChild(makeKillBtn(sid, b.blocking_id, "soft", "Kill query"));
-        acts.appendChild(makeKillBtn(sid, b.blocking_id, "hard", "Kill connection", true));
+        if (qmCan("kill")) {
+            acts.appendChild(makeKillBtn(sid, b.blocking_id, "soft", "Kill query"));
+            acts.appendChild(makeKillBtn(sid, b.blocking_id, "hard", "Kill connection", true));
+        }
         card.appendChild(acts);
         wrap.appendChild(card);
     });
@@ -859,26 +869,28 @@ function renderBulkPreview(sid, zone, result) {
     if (candidates.length > 20)
         list.appendChild(q("div", { cls: "qm-empty", text: `…and ${candidates.length - 20} more` }));
     zone.appendChild(list);
-    const execWrap = q("div", { cls: "d-flex gap-2 mt-2" });
-    const execBtn  = q("button", { cls: "qm-kill-btn" });
-    execBtn.innerHTML = `<i class="ti ti-bolt" style="font-size:11px" aria-hidden="true"></i> Kill all ${candidates.length} threads`;
-    execBtn.onclick = () => {
-        if (!confirm(`Kill ${candidates.length} thread(s)?\n\nThis cannot be undone.`)) return;
-        fetch("/query-monitor/api/bulk-kill", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ server_id: parseInt(sid), thread_ids: candidates.map(c => c.id), kill_mode: "soft" }),
-        })
-            .then(r => r.json())
-            .then(res => {
-                zone.innerHTML = "";
-                zone.appendChild(q("div", { cls: res.ok ? "text-success small mt-2" : "text-danger small mt-2", text: res.message }));
-                if (res.ok) setTimeout(() => { QM.state[sid].checked = false; checkServer(sid); }, 1500);
-            });
-    };
-    execWrap.appendChild(execBtn);
-    execWrap.appendChild(q("span", { cls: "small text-muted align-self-center", text: "Soft kill — query only, connection survives" }));
-    zone.appendChild(execWrap);
+    if (qmCan("kill")) {
+        const execWrap = q("div", { cls: "d-flex gap-2 mt-2" });
+        const execBtn  = q("button", { cls: "qm-kill-btn" });
+        execBtn.innerHTML = `<i class="ti ti-bolt" style="font-size:11px" aria-hidden="true"></i> Kill all ${candidates.length} threads`;
+        execBtn.onclick = () => {
+            if (!confirm(`Kill ${candidates.length} thread(s)?\n\nThis cannot be undone.`)) return;
+            fetch("/query-monitor/api/bulk-kill", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ server_id: parseInt(sid), thread_ids: candidates.map(c => c.id), kill_mode: "soft" }),
+            })
+                .then(r => r.json())
+                .then(res => {
+                    zone.innerHTML = "";
+                    zone.appendChild(q("div", { cls: res.ok ? "text-success small mt-2" : "text-danger small mt-2", text: res.message }));
+                    if (res.ok) setTimeout(() => { QM.state[sid].checked = false; checkServer(sid); }, 1500);
+                });
+        };
+        execWrap.appendChild(execBtn);
+        execWrap.appendChild(q("span", { cls: "small text-muted align-self-center", text: "Soft kill — query only, connection survives" }));
+        zone.appendChild(execWrap);
+    }
 }
 
 /* ── Utility ─────────────────────────────────────────────────────── */

@@ -76,13 +76,13 @@ def test_ordinary_server_id_rejected_for_start(client_as, db):
 
 def test_ordinary_server_id_rejected_for_test_connection(client_as, db):
     ordinary = _make_ordinary_server(db)
-    resp = client_as(ToolRole.VIEWER).post(f"/index-tester/api/servers/{ordinary.id}/test-conn")
+    resp = client_as(ToolRole.READONLY).post(f"/index-tester/api/servers/{ordinary.id}/test-conn")
     assert resp.status_code == 404
 
 
 def test_ordinary_server_id_rejected_for_schema_read(client_as, db):
     ordinary = _make_ordinary_server(db)
-    resp = client_as(ToolRole.VIEWER).get(
+    resp = client_as(ToolRole.READONLY).get(
         f"/index-tester/api/schema/{ordinary.id}?database=testdb&table=orders")
     assert resp.status_code == 404
 
@@ -137,7 +137,7 @@ def test_no_server_fallback_import_exists():
 
 def test_credentials_absent_from_list_servers_response(client_as, db):
     _make_load_test_server(db)
-    resp = client_as(ToolRole.VIEWER).get("/index-tester/api/servers")
+    resp = client_as(ToolRole.READONLY).get("/index-tester/api/servers")
     body = resp.get_data(as_text=True)
     assert "irrelevant" not in body  # the plaintext password used in this test
     assert "password" not in resp.get_json()[0]
@@ -151,6 +151,6 @@ def test_credentials_absent_from_run_detail_response(client_as, db):
     db.session.add(run)
     db.session.commit()
 
-    resp = client_as(ToolRole.VIEWER).get(f"/index-tester/api/runs/{run.id}")
+    resp = client_as(ToolRole.READONLY).get(f"/index-tester/api/runs/{run.id}")
     body = resp.get_data(as_text=True)
     assert "irrelevant" not in body

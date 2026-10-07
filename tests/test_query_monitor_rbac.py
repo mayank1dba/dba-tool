@@ -1,17 +1,21 @@
 """
 RBAC regression tests for Query Monitor's destructive actions.
 
-Per app/models/tool_user.py's documented role hierarchy:
+Per the approved System Role Semantics & Least-Privilege contract
+(app/rbac_v2_seed.py's ROLE_PERMISSIONS):
   admin    — full access including RBAC management and settings
   dba      — all monitoring + kill/explain queries; no RBAC/settings
-  readonly — view + run checks; no kill queries, no CRUD on servers/projects
-  viewer   — dashboard only
+  readonly — view + run checks + EXPLAIN/EXPLAIN ANALYZE (a verified
+             non-mutating diagnostic action); no kill queries, no
+             bulk-kill, no CRUD on servers/projects
+  viewer   — dashboard/monitoring views only; no EXPLAIN, no kill
 
-kill/bulk-kill/explain (both plain EXPLAIN and EXPLAIN ANALYZE) are
-kill/explain-tier capabilities and therefore require at least the `dba`
-role. Read-only observation (the server list page and the runtime
-check/listing endpoint) remains reachable by any logged-in role, matching
-existing behaviour elsewhere in the app.
+kill/bulk-kill are destructive, dba-tier-only capabilities. EXPLAIN
+(both plain and ANALYZE — MongoDB's explain path never executes the
+real operation either, see explainer.py) is read-only's own diagnostic
+capability, not restricted to dba. Read-only observation (the server
+list page and the runtime check/listing endpoint) remains reachable by
+any logged-in role, matching existing behaviour elsewhere in the app.
 
 These tests never connect to a real monitored database: destructive
 routes are hit with an unreachable loopback port (same pattern already
@@ -139,14 +143,16 @@ def test_viewer_cannot_explain_analyze(client_as, db):
     assert response.get_json()["ok"] is False
 
 
-def test_readonly_cannot_explain_analyze(client_as, db):
+def test_readonly_can_explain_analyze(client_as, db):
+    """Read-only holds query_monitor.explain under the approved contract
+    -- EXPLAIN/EXPLAIN ANALYZE is a verified non-mutating diagnostic
+    action, not a dba-tier capability."""
     server = _make_server(db)
     client = client_as(ToolRole.READONLY)
     response = client.post("/query-monitor/api/explain",
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain_analyze"})
-    assert response.status_code == 403
-    assert response.get_json()["ok"] is False
+    assert response.status_code == 200
 
 
 # ── dba and admin roles are still authorized ────────────────────────────
@@ -314,12 +320,15 @@ def test_viewer_denied_explain_analyze_does_not_call_run_explain(client_as, db, 
     assert calls == []
 
 
-def test_readonly_denied_explain_analyze_does_not_call_run_explain(client_as, db, monkeypatch):
+def test_readonly_allowed_explain_analyze_does_call_run_explain(client_as, db, monkeypatch):
+    """Converse of the DBA-tier denial tests above: read-only's RBAC gate
+    lets this request reach the real business logic, proving the 200
+    isn't just an unrelated early-exit."""
     import app.modules.query_monitor.explainer as explainer_module
 
     calls = []
     monkeypatch.setattr(explainer_module, "run_explain",
-                        lambda *a, **kw: calls.append(1))
+                        lambda *a, **kw: (calls.append(1), {"ok": True})[1])
 
     server = _make_server(db)
     client = client_as(ToolRole.READONLY)
@@ -327,5 +336,5 @@ def test_readonly_denied_explain_analyze_does_not_call_run_explain(client_as, db
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain_analyze"})
 
-    assert response.status_code == 403
-    assert calls == []
+    assert response.status_code == 200
+    assert calls == [1]

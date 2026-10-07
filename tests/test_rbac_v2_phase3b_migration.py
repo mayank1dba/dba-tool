@@ -62,9 +62,15 @@ def _login_with_custom_role(app, db, username, role, is_active=True):
 
 
 # ── Per-module view/denial boundary checks ──────────────────────────────
-# (method, path, permission-granting role, permission-lacking role)
-# VIEWER has every _BASE_VIEW_PERMISSIONS key; a bare-bones custom role
-# with zero grants is used to prove the absence case for each.
+# (method, path, permission module) — a custom role granted exactly
+# "<module>.view" proves the presence case for each; a bare-bones custom
+# role with zero grants proves the absence case. Deliberately NOT using
+# the system VIEWER/READONLY roles here: this file tests the
+# PERMISSION boundary itself (does holding this exact key let the
+# request through), which is independent of which system role happens
+# to carry that key under the current role contract (see
+# app/rbac_v2_seed.py's ROLE_PERMISSIONS — VIEWER's own grant set is
+# deliberately much narrower than "every view permission" today).
 
 MODULE_VIEW_ROUTES = [
     ("GET", "/", "dashboard"),
@@ -89,8 +95,9 @@ def no_permissions_role(app, db):
 
 
 @pytest.mark.parametrize("method,path,module", MODULE_VIEW_ROUTES)
-def test_viewer_can_open_module_with_base_view_permission(app, db, method, path, module):
-    client = _login(app, db, f"v_{module}", ToolRole.VIEWER)
+def test_role_with_view_permission_can_open_module(app, db, method, path, module):
+    role = _make_custom_role(db, f"view-only-{module}", f"{module} Viewer", [f"{module}.view"])
+    client = _login_with_custom_role(app, db, f"v_{module}", role)
     resp = client.open(path, method=method)
     assert resp.status_code == 200
 

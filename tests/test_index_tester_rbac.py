@@ -1,14 +1,19 @@
 """
 RBAC regression tests for Index Impact Tester (Security Change Set 03).
 
-Per app/models/tool_user.py's documented role hierarchy (admin > dba >
-readonly > viewer) and this change set's policy:
+Per the approved System Role Semantics & Least-Privilege contract
+(app/rbac_v2_seed.py's ROLE_PERMISSIONS):
   - target profile create/delete (real host/port/credential registration)
-    -> ADMIN only
+    -> DBA minimum (index_impact.manage_targets — added to DBA under the
+       approved contract; Read-only and Viewer remain denied)
   - starting/aborting a run (real DML load + real CREATE INDEX execution)
-    -> DBA minimum
-  - everything read-only (list servers, test connection, read schema,
-    poll status, list/view/export/email past runs) -> any logged-in role
+    -> DBA minimum (index_impact.run)
+  - list servers/runs, test connection, read schema, export/email reports
+    -> DBA and Read-only (index_impact.view/.test_connection/.export —
+       verified non-mutating diagnostic actions, not any-logged-in-role)
+  - Viewer holds NO index_impact permission at all and is denied every
+    one of these routes, including the previously-"any role" read-only
+    ones
 
 These tests never open a real database connection — destructive routes
 that pass authorization are hit against an unreachable loopback port
@@ -52,29 +57,52 @@ def _start_payload(server_id):
     return {"server_id": server_id, **VALID_START_PAYLOAD_EXTRAS}
 
 
-# ── read-only routes stay open to any logged-in role ────────────────────
+# ── Viewer holds no index_impact permission at all ──────────────────────
 
-def test_viewer_can_list_servers(client_as, db):
+def test_viewer_cannot_list_servers(client_as, db):
     _make_load_test_server(db)
     resp = client_as(ToolRole.VIEWER).get("/index-tester/api/servers")
-    assert resp.status_code == 200
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
-def test_viewer_can_test_connection(client_as, db):
+def test_viewer_cannot_test_connection(client_as, db):
     server = _make_load_test_server(db)
     resp = client_as(ToolRole.VIEWER).post(f"/index-tester/api/servers/{server.id}/test-conn")
-    assert resp.status_code == 200  # unreachable backend, but authorized
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
-def test_viewer_can_read_schema_route(client_as, db):
+def test_viewer_cannot_read_schema_route(client_as, db):
     server = _make_load_test_server(db)
     resp = client_as(ToolRole.VIEWER).get(
         f"/index-tester/api/schema/{server.id}?database=testdb&table=orders")
-    assert resp.status_code in (200, 502)  # unreachable backend either way — not a 302 denial
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
-def test_viewer_can_list_runs(client_as, db):
+def test_viewer_cannot_list_runs(client_as, db):
     resp = client_as(ToolRole.VIEWER).get("/index-tester/api/runs")
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
+
+
+# ── Read-only keeps the full non-mutating diagnostic surface ─────────────
+
+def test_readonly_can_list_servers(client_as, db):
+    _make_load_test_server(db)
+    resp = client_as(ToolRole.READONLY).get("/index-tester/api/servers")
+    assert resp.status_code == 200
+
+
+def test_readonly_can_test_connection(client_as, db):
+    server = _make_load_test_server(db)
+    resp = client_as(ToolRole.READONLY).post(f"/index-tester/api/servers/{server.id}/test-conn")
+    assert resp.status_code == 200  # unreachable backend, but authorized
+
+
+def test_readonly_can_list_runs(client_as, db):
+    resp = client_as(ToolRole.READONLY).get("/index-tester/api/runs")
     assert resp.status_code == 200
 
 
@@ -103,16 +131,21 @@ def test_readonly_cannot_create_target(client_as, db):
     assert resp.get_json()["ok"] is False
 
 
-def test_dba_cannot_create_target(client_as, db):
-    # ADMIN-only means DBA is denied too — confirms the floor is ADMIN,
-    # not DBA, for target management specifically.
-    resp = client_as(ToolRole.DBA).post(
-        "/index-tester/api/servers", json={
-            "name": "x", "engine": "mysql", "hostname": "127.0.0.1",
-            "port": 3306, "username": "u", "password": "p",
-        })
-    assert resp.status_code == 403
-    assert resp.get_json()["ok"] is False
+def test_dba_can_manage_target_profiles(client_as, db):
+    """index_impact.manage_targets was added to DBA under the approved
+    contract — a DBA can register/delete load-test server targets, not
+    just Admin."""
+    client = client_as(ToolRole.DBA)
+    resp = client.post("/index-tester/api/servers", json={
+        "name": "dba-created", "engine": "mysql", "hostname": "127.0.0.1",
+        "port": 3306, "username": "u", "password": "p",
+    })
+    assert resp.status_code == 201
+    server_id = resp.get_json()["id"]
+
+    resp = client.delete(f"/index-tester/api/servers/{server_id}")
+    assert resp.status_code == 200
+    assert resp.get_json()["deleted"] is True
 
 
 def test_admin_can_manage_target_profiles(client_as, db):

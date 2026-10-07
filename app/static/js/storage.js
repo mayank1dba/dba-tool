@@ -4,6 +4,10 @@
  * each with copy-ready fix commands) → databases + largest tables bars.
  */
 
+function stCan(capability) {
+    return !!(typeof STORAGE_CAPS !== "undefined" && STORAGE_CAPS[capability]);
+}
+
 const ST_BADGE = {
     ok:       ["OK",       "dba-badge-g"],
     warning:  ["WARNING",  "dba-badge-a"],
@@ -143,7 +147,7 @@ function renderStorage(target, serverId, r, serverName) {
     const headRight = el("div", { style: "display:flex;align-items:center;gap:8px" });
     if (r.response_ms != null)
         headRight.appendChild(el("span", { text: `${r.response_ms} ms`, style: "font-size:11px;color:var(--dba-text-4)" }));
-    if (r.connected) {
+    if (r.connected && stCan("export")) {
         const exportBtn = el("button", { text: "Export CSV", style:
             "border:1px solid var(--dba-border);background:transparent;border-radius:4px;" +
             "font-size:10px;padding:2px 8px;color:var(--dba-blue);cursor:pointer" });

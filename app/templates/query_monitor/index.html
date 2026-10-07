@@ -51,5 +51,17 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+// Server-derived capability flags for the CURRENT viewer -- the single
+// place query_monitor.js's qmCan() helper checks before rendering any
+// kill/explain control. Hiding these is UX/defense-in-depth only; the
+// /api/kill, /api/bulk-kill, and /api/explain routes independently
+// re-check the same permission server-side regardless of what this
+// object says.
+const QM_CAPS = {
+    explain: {{ current_user.has_permission("query_monitor.explain")|tojson }},
+    kill: {{ current_user.has_permission("query_monitor.kill")|tojson }},
+};
+</script>
 <script src="{{ url_for('static', filename='js/query_monitor.js') }}"></script>
 {% endblock %}

@@ -563,3 +563,84 @@ def test_tool_users_page_role_label_does_not_affect_authorization(app, db):
         "port": 3306, "username": "u", "password": "p",
     })
     assert resp3.status_code == 403  # label never granted index_impact.manage_targets
+
+
+# ── Storage / Query Monitor UI gating (fast-follow from the RBAC role
+# contract work -- these two pages previously had zero permission-based
+# control visibility) ─────────────────────────────────────────────────
+
+def _storage_caps(html):
+    m = re.search(r"const STORAGE_CAPS = (\{.*?\});", html, re.S)
+    assert m, "STORAGE_CAPS not found in rendered page"
+    return re.search(r'export:\s*(true|false)', m.group(1)).group(1) == "true"
+
+
+def _qm_caps(html):
+    m = re.search(r"const QM_CAPS = (\{.*?\});", html, re.S)
+    assert m, "QM_CAPS not found in rendered page"
+    body = m.group(1)
+    return {
+        key: re.search(rf"{key}:\s*(true|false)", body).group(1) == "true"
+        for key in ("explain", "kill")
+    }
+
+
+def test_storage_export_flag_true_only_with_permission(app, db):
+    role = _make_custom_role(db, "storage-export-caps", "Storage Export Caps",
+                             ["storage.view", "storage.export"])
+    client = _login_with_custom_role(app, db, "storage_export_caps_user", role)
+    assert _storage_caps(client.get("/storage/").get_data(as_text=True)) is True
+
+
+def test_storage_view_only_has_export_flag_false(app, db):
+    role = _make_custom_role(db, "storage-view-only-caps", "Storage View Only Caps", ["storage.view"])
+    client = _login_with_custom_role(app, db, "storage_view_only_caps_user", role)
+    assert _storage_caps(client.get("/storage/").get_data(as_text=True)) is False
+
+
+def test_storage_drilldown_export_link_hidden_without_permission(app, db):
+    server, _ = _make_server(db, "storage-drilldown-view-only")
+    role = _make_custom_role(db, "storage-drilldown-view-only-caps", "Storage Drilldown View Only",
+                             ["storage.view"])
+    client = _login_with_custom_role(app, db, "storage_drilldown_view_only_user", role)
+    html = client.get(f"/storage/server/{server.id}/databases").get_data(as_text=True)
+    assert "export_databases_csv" not in html and "Export CSV" not in html
+    # Backend stays authoritative regardless of what the page shows:
+    resp = client.get(f"/storage/server/{server.id}/databases/export.csv", follow_redirects=False)
+    assert resp.status_code == 302
+
+
+def test_storage_drilldown_export_link_shown_with_permission(app, db, monkeypatch):
+    import app.modules.storage.routes as storage_routes_module
+    monkeypatch.setattr(storage_routes_module, "list_all_databases",
+                        lambda *a, **kw: [{"name": "testdb", "size_mb": 1.0, "table_count": 1}])
+
+    server, _ = _make_server(db, "storage-drilldown-with-export")
+    role = _make_custom_role(db, "storage-drilldown-export-caps", "Storage Drilldown Export",
+                             ["storage.view", "storage.export"])
+    client = _login_with_custom_role(app, db, "storage_drilldown_export_user", role)
+    html = client.get(f"/storage/server/{server.id}/databases").get_data(as_text=True)
+    assert "Export CSV" in html
+
+
+def test_query_monitor_explain_and_kill_flags_true_only_with_permission(app, db):
+    role = _make_custom_role(db, "qm-full-caps", "QM Full Caps",
+                             ["query_monitor.view", "query_monitor.explain", "query_monitor.kill"])
+    client = _login_with_custom_role(app, db, "qm_full_caps_user", role)
+    caps = _qm_caps(client.get("/query-monitor/").get_data(as_text=True))
+    assert caps == {"explain": True, "kill": True}
+
+
+def test_query_monitor_view_only_has_both_flags_false(app, db):
+    role = _make_custom_role(db, "qm-view-only-caps", "QM View Only Caps", ["query_monitor.view"])
+    client = _login_with_custom_role(app, db, "qm_view_only_caps_user", role)
+    caps = _qm_caps(client.get("/query-monitor/").get_data(as_text=True))
+    assert caps == {"explain": False, "kill": False}
+
+
+def test_query_monitor_explain_only_flag_matches_grant(app, db):
+    role = _make_custom_role(db, "qm-explain-only-caps", "QM Explain Only Caps",
+                             ["query_monitor.view", "query_monitor.explain"])
+    client = _login_with_custom_role(app, db, "qm_explain_only_caps_user", role)
+    caps = _qm_caps(client.get("/query-monitor/").get_data(as_text=True))
+    assert caps == {"explain": True, "kill": False}

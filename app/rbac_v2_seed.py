@@ -44,12 +44,14 @@ SYSTEM_ROLES = [
      "All monitoring plus kill/explain queries and destructive "
      "maintenance actions. No RBAC/settings administration."),
     ("readonly", "Read-only",
-     "View dashboards and run read-only checks. No create/edit/delete, "
-     "no kill queries."),
+     "Full diagnostic/observability access, including non-mutating "
+     "analysis actions (EXPLAIN, connection tests, schema diff, report "
+     "exports). No Project/Server mutation, no credential changes, no "
+     "kill queries, no DDL/DML, no RBAC/settings administration."),
     ("viewer", "Viewer",
-     "Dashboard and monitoring views only, per the tool's documented "
-     "role intent (see the Phase 1 audit for where current route "
-     "behavior diverges from this intent)."),
+     "Dashboard and baseline monitoring views only (Health, Replication, "
+     "Storage, PMM, Query Monitor status) - no diagnostic actions, "
+     "exports, or any module beyond passive status checks."),
 ]
 
 
@@ -141,58 +143,105 @@ PERMISSIONS = [
 ]
 
 
-# ── 3. Compatibility matrix (Phase 1 report, section I) ────────────────────
+# ── 3. Role contract (System Role Semantics & Least-Privilege Audit) ──────
 #
-# Mirrors ACTUAL current route behavior as of this change set's HEAD — this
-# is NOT a policy decision (see Phase 2's instructions, point 7). Grants
-# marked FLAGGED below reproduce a gap Phase 1's audit identified as likely
-# unintended current VIEWER/READONLY over-access (e.g. VIEWER can today
-# create/edit/delete Projects and Servers via direct URL, and trigger Index
-# Impact Tester's test-connection/export routes, because those routes carry
-# no role gate beyond @login_required). They're seeded here ONLY so this
-# foundation accurately mirrors reality for a later phase to make an
-# explicit, separate decision about — nothing in Phase 2 enforces any of
-# this; every current route still runs through role_required()/
-# min_role_required() exactly as before.
+# This used to mirror ACTUAL pre-RBAC route behavior verbatim (including a
+# block of permissions a two-phase audit later confirmed was unintended
+# backward-compatibility residue, not design — VIEWER/READONLY could
+# create/edit/delete Projects and Servers, and reach Index Impact Tester's
+# test-connection/export, purely because those routes had no gate beyond
+# @login_required before permission_required() existed). That residue has
+# been removed below following the audit's approved role contract — this
+# IS now a deliberate policy decision, not a behavior mirror.
 #
-# Correction to the Phase 1 report itself: that report's section I listed
-# "slow_log.view" as granted to viewer. That was a transcription error —
-# the actual decorator is min_role_required(ToolRole.READONLY), which
-# excludes VIEWER (level 0 < READONLY's level 1). Fixed here; flagged in
-# the Phase 2 report rather than silently corrected without a note.
-
-_BASE_VIEW_PERMISSIONS = [
-    "dashboard.view", "projects.view", "servers.view", "health.view",
-    "replication.view", "pmm.view", "storage.view", "storage.export",
-    "slow_queries.view", "query_monitor.view", "slow_log_insights.view",
-    "log_manual.view", "schema_diff.view", "schema_diff.run", "schema_diff.export",
-    "service_management.view", "index_impact.view", "users_privileges.view",
-]
-
-# FLAGGED: current actual behavior (no role gate beyond login_required on
-# these routes today), not an endorsed grant — see note above.
-_FLAGGED_OVERREACH_PERMISSIONS = [
-    "projects.create", "projects.edit", "projects.delete",
-    "servers.create", "servers.edit", "servers.delete",
-    "index_impact.test_connection", "index_impact.export",
-]
+# Each role's list is written out individually, in full — no shared base
+# list, no slashes/wildcards — so the canonical set for each role is
+# unambiguous at a glance and a future edit to one role can never silently
+# change another's grants via a shared constant.
 
 ROLE_PERMISSIONS = {
-    "viewer": _BASE_VIEW_PERMISSIONS + _FLAGGED_OVERREACH_PERMISSIONS,
-    "readonly": _BASE_VIEW_PERMISSIONS + _FLAGGED_OVERREACH_PERMISSIONS + [
-        "slow_log.view",  # min_role_required(READONLY) — readonly and up only
+    # Viewer — monitoring/observation only. Every permission here is a
+    # baseline "click-to-check" status view (CLAUDE.md's documented
+    # pattern); none is a discretionary diagnostic, export, credential, or
+    # mutating action. Zero overlap with any CRUD/execute/admin permission.
+    "viewer": [
+        "dashboard.view",
+        "projects.view",
+        "servers.view",
+        "health.view",
+        "replication.view",
+        "pmm.view",
+        "storage.view",
+        "slow_queries.view",
+        "query_monitor.view",
     ],
-    "dba": _BASE_VIEW_PERMISSIONS + _FLAGGED_OVERREACH_PERMISSIONS + [
-        "slow_log.view", "slow_log.process",
+
+    # Read-only — full diagnostic/observability access across every
+    # module, including genuinely non-mutating analysis actions
+    # (query_monitor.explain, index_impact.test_connection, schema_diff.run
+    # — each verified by direct route inspection to never write to or
+    # mutate a customer database/server) and exports of already-generated
+    # report data that expose no credentials. Zero Project/Server
+    # inventory mutation, zero credential modification/export, zero kill,
+    # zero DDL/DML, zero RBAC/settings administration.
+    "readonly": [
+        "dashboard.view",
+        "projects.view",
+        "servers.view",
+        "health.view",
+        "replication.view",
+        "pmm.view",
+        "storage.view",
+        "storage.export",
+        "slow_queries.view",
+        "query_monitor.view",
+        "query_monitor.explain",
+        "slow_log.view",
+        "slow_log_insights.view",
+        "log_manual.view",
+        "schema_diff.view",
+        "schema_diff.run",
+        "schema_diff.export",
+        "service_management.view",
+        "index_impact.view",
+        "index_impact.test_connection",
+        "index_impact.export",
+        "users_privileges.view",
+    ],
+
+    # DBA — full operational capability: everything Read-only has, plus
+    # every action that genuinely mutates a customer database/server
+    # (kill, slow-log processing, Index Impact DDL/DML), inventory
+    # mutation (Projects/Servers/Services/Index-Impact-targets, including
+    # credential set/export), and query EXPLAIN. No RBAC/settings
+    # administration.
+    "dba": [
+        "dashboard.view",
+        "projects.view", "projects.create", "projects.edit", "projects.delete",
+        "servers.view", "servers.create", "servers.edit", "servers.delete",
         "servers.export_credentials",
-        "query_monitor.explain", "query_monitor.kill",
-        "index_impact.run",
+        "health.view",
+        "replication.view",
+        "pmm.view",
+        "storage.view", "storage.export",
+        "slow_queries.view",
+        "query_monitor.view", "query_monitor.explain", "query_monitor.kill",
+        "slow_log.view", "slow_log.process",
+        "slow_log_insights.view",
+        "log_manual.view",
+        "schema_diff.view", "schema_diff.run", "schema_diff.export",
+        "service_management.view", "service_management.manage",
+        "index_impact.view", "index_impact.manage_targets",
+        "index_impact.test_connection", "index_impact.run", "index_impact.export",
+        "users_privileges.view",
     ],
-    # Explicit full grant for UI/reporting display only (e.g. a future
-    # "Admin: everything checked" matrix view) — Role.has_permission()
-    # NEVER actually consults these rows for the real "admin" system
-    # role; its is_system+key=="admin" shortcut always returns True
-    # first. See app/models/rbac.py.
+
+    # Admin — explicit full grant for UI/reporting display only (e.g. the
+    # Roles & Permissions matrix view) — Role.has_permission() NEVER
+    # actually consults these rows for the real "admin" system role; its
+    # is_system+key=="admin" shortcut always returns True first. See
+    # app/models/rbac.py. Left as the full catalog, unchanged — Admin is
+    # not being converted to a row-driven role as part of this contract.
     "admin": [p[0] for p in PERMISSIONS],
 }
 

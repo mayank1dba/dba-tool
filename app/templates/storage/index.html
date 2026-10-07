@@ -70,5 +70,17 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+// Server-derived capability flag for the CURRENT viewer -- checked by
+// storage.js's stCan() helper before rendering this page's dashboard-card
+// Export CSV button (a client-side CSV built from already-fetched check
+// data, no separate route). Hiding it is UX/defense-in-depth only -- the
+// drill-down pages' own Export CSV links (databases/tables/indexes/
+// columns.html) hit real storage.export-gated routes and are separately
+// wrapped in a has_permission("storage.export") Jinja check.
+const STORAGE_CAPS = {
+    export: {{ current_user.has_permission("storage.export")|tojson }},
+};
+</script>
 <script src="{{ url_for('static', filename='js/storage.js') }}"></script>
 {% endblock %}

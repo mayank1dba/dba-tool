@@ -17,7 +17,7 @@
     </div>
     <span class="d-flex align-items-center gap-2">
         <span class="badge text-bg-secondary">{{ databases|length }} total</span>
-        {% if not error and databases %}
+        {% if not error and databases and current_user.has_permission("storage.export") %}
         <a href="{{ url_for('storage.export_databases_csv', server_id=server.id) }}"
            class="btn btn-sm btn-outline-secondary"><i class="ti ti-download" aria-hidden="true"></i> Export CSV</a>
         {% endif %}
