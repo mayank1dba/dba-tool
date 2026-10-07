@@ -22,11 +22,9 @@ admin blueprint's gate for anything at that scope.
 """
 
 from flask import Blueprint, flash, redirect, render_template, request, url_for
-from flask_login import login_required
 
-from app.auth import min_role_required
+from app.auth import permission_required
 from app.extensions import db
-from app.models.tool_user import ToolRole
 from app.models.server import DatabaseType
 from app.models.service import Service
 
@@ -36,7 +34,7 @@ ENGINE_LABELS = {"mysql": "MySQL", "mariadb": "MariaDB", "mongodb": "MongoDB", "
 
 
 @service_management_bp.route("/")
-@login_required
+@permission_required("service_management.view")
 def list_services():
     services = Service.query.order_by(Service.engine.asc(), Service.display_order.asc(), Service.name.asc()).all()
     by_engine = {}
@@ -47,7 +45,7 @@ def list_services():
 
 
 @service_management_bp.route("/new", methods=["GET", "POST"])
-@min_role_required(ToolRole.ADMIN)
+@permission_required("service_management.manage")
 def new_service():
     if request.method == "POST":
         name = request.form.get("name", "").strip()
@@ -82,7 +80,7 @@ def new_service():
 
 
 @service_management_bp.route("/<int:service_id>/edit", methods=["GET", "POST"])
-@min_role_required(ToolRole.ADMIN)
+@permission_required("service_management.manage")
 def edit_service(service_id):
     service = Service.query.get_or_404(service_id)
 
@@ -126,7 +124,7 @@ def edit_service(service_id):
 
 
 @service_management_bp.route("/<int:service_id>/delete", methods=["POST"])
-@min_role_required(ToolRole.ADMIN)
+@permission_required("service_management.manage")
 def delete_service(service_id):
     service = Service.query.get_or_404(service_id)
     name = service.name
@@ -137,7 +135,7 @@ def delete_service(service_id):
 
 
 @service_management_bp.route("/<int:service_id>/toggle", methods=["POST"])
-@min_role_required(ToolRole.ADMIN)
+@permission_required("service_management.manage")
 def toggle_service(service_id):
     service = Service.query.get_or_404(service_id)
     service.is_active = not service.is_active

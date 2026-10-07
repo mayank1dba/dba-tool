@@ -5,9 +5,9 @@ server-counts returns live data from our inventory DB (always available).
 PMM metrics are fetched separately by the frontend from /pmm/api/metrics.
 """
 
-from flask_login import login_required
 from flask import Blueprint, jsonify, render_template
 
+from app.auth import permission_required
 from app.models.project import Project
 from app.models.server import Server, DatabaseType
 
@@ -15,13 +15,13 @@ dashboard_bp = Blueprint("dashboard", __name__)
 
 
 @dashboard_bp.route("/")
-@login_required
+@permission_required("dashboard.view")
 def index():
     return render_template("dashboard/index.html")
 
 
 @dashboard_bp.route("/api/server-counts")
-@login_required
+@permission_required("dashboard.view")
 def server_counts():
     """
     Live server inventory counts from our DB.

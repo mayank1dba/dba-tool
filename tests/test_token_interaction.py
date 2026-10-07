@@ -6,8 +6,21 @@ token, and vice versa, since the two flows are otherwise tested only in
 isolation elsewhere.
 """
 
+from app.models.rbac import Role
 from app.models.tool_user import ToolRole, ToolUser
 from tests.test_email_service import _configure_mail, fake_smtp  # noqa: F401
+
+
+def _role_id(app, key):
+    """
+    RBAC V2 Phase 6: admin/users/new and .../edit now take role_id (not
+    the legacy 'role' enum value) — see app/modules/admin/routes.py's
+    _resolve_assignable_role(). Tests across this suite were updated to
+    resolve the matching system role's id instead of posting a bare
+    enum value.
+    """
+    with app.app_context():
+        return Role.query.filter_by(key=key, is_system=True).first().id
 
 
 def _login_admin(app, db):
@@ -28,7 +41,7 @@ def test_forgot_password_invalidates_prior_setup_token(app, db, fake_smtp):
     admin_client = _login_admin(app, db)
     admin_client.post("/admin/users/new", data={
         "username": "crossuser", "email": "crossuser@example.com",
-        "password": "", "role": "readonly", "is_active": "on",
+        "password": "", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     })
     with app.app_context():
         setup_token = ToolUser.query.filter_by(username="crossuser").first().reset_token
@@ -53,7 +66,7 @@ def test_resend_setup_invalidates_prior_reset_token(app, db, fake_smtp):
     admin_client = _login_admin(app, db)
     admin_client.post("/admin/users/new", data={
         "username": "crossuser2", "email": "crossuser2@example.com",
-        "password": "StartPass1", "role": "readonly", "is_active": "on",
+        "password": "StartPass1", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     })
     public_client = app.test_client()
     public_client.post("/forgot-password", data={"email": "crossuser2@example.com"})

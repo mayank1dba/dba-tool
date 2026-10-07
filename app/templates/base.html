@@ -21,94 +21,24 @@
     </a>
 
     <nav class="dba-side-nav">
-        <div class="dba-side-group">Overview</div>
-        <a href="{{ url_for('dashboard.index') }}"
-           class="dba-side-link {% if request.blueprint == 'dashboard' %}active{% endif %}">
-            <i class="ti ti-layout-dashboard" aria-hidden="true"></i>Dashboard
-        </a>
-        <span class="dba-side-link disabled"><i class="ti ti-bell" aria-hidden="true"></i>Alerts</span>
-
-        <div class="dba-side-group">Inventory</div>
-        <a href="{{ url_for('projects.list_projects') }}"
-           class="dba-side-link {% if request.blueprint == 'projects' %}active{% endif %}">
-            <i class="ti ti-folder" aria-hidden="true"></i>Projects
-        </a>
-        <a href="{{ url_for('servers.list_servers') }}"
-           class="dba-side-link {% if request.blueprint == 'servers' %}active{% endif %}">
-            <i class="ti ti-server" aria-hidden="true"></i>Servers
-        </a>
-
-        <div class="dba-side-group">Monitoring</div>
-        <a href="{{ url_for('health.index') }}"
-           class="dba-side-link {% if request.blueprint == 'health' %}active{% endif %}">
-            <i class="ti ti-heartbeat" aria-hidden="true"></i>Health
-        </a>
-        <a href="{{ url_for('replication.index') }}"
-           class="dba-side-link {% if request.blueprint == 'replication' %}active{% endif %}">
-            <i class="ti ti-git-branch" aria-hidden="true"></i>Replication
-        </a>
-        <a href="{{ url_for('storage.index') }}"
-           class="dba-side-link {% if request.blueprint == 'storage' %}active{% endif %}">
-            <i class="ti ti-database-export" aria-hidden="true"></i>Storage &amp; Growth
-        </a>
-        <a href="{{ url_for('slow_queries.index') }}"
-           class="dba-side-link {% if request.blueprint == 'slow_queries' %}active{% endif %}">
-            <i class="ti ti-clock-exclamation" aria-hidden="true"></i>Slow Queries
-        </a>
-        {% if not current_user.is_authenticated or current_user.role.value in ("admin","dba") %}
-        <a href="{{ url_for('query_monitor.index') }}"
-           class="dba-side-link {% if request.blueprint == 'query_monitor' %}active{% endif %}">
-            <i class="ti ti-activity" aria-hidden="true"></i>Runtime Queries
-        </a>
+        {# RBAC V2 Phase 4: items come from `nav_sections` (app/navigation.py,
+           injected by app/__init__.py's context processor), filtered to what
+           current_user can actually see. This is presentation only — the
+           real authorization boundary is each route's own decorator, never
+           this template. #}
+        {% for section in nav_sections %}
+        <div class="dba-side-group">{{ section['title'] }}</div>
+        {% for item in section['items'] %}
+        {% if item['disabled'] %}
+        <span class="dba-side-link disabled"><i class="{{ item['icon'] }}" aria-hidden="true"></i>{{ item['label'] }}</span>
         {% else %}
-        <span class="dba-side-link disabled"><i class="ti ti-activity" aria-hidden="true"></i>Runtime Queries</span>
+        <a href="{{ url_for(item['endpoint']) }}"
+           class="dba-side-link {% if request.blueprint == item['endpoint'].split('.')[0] %}active{% endif %}">
+            <i class="{{ item['icon'] }}" aria-hidden="true"></i>{{ item['label'] }}
+        </a>
         {% endif %}
-
-        <div class="dba-side-group">Management</div>
-        <a href="{{ url_for('slow_log.index') }}"
-           class="dba-side-link {% if request.blueprint == 'slow_log' %}active{% endif %}">
-            <i class="ti ti-file-search" aria-hidden="true"></i>Log Analyzer
-        </a>
-        <a href="{{ url_for('slow_log_insights.index') }}"
-           class="dba-side-link {% if request.blueprint == 'slow_log_insights' %}active{% endif %}">
-            <i class="ti ti-microscope" aria-hidden="true"></i>Slow Log Insights
-        </a>
-        <a href="{{ url_for('log_manual.index') }}"
-           class="dba-side-link {% if request.blueprint == 'log_manual' %}active{% endif %}">
-            <i class="ti ti-flask" aria-hidden="true"></i>Log Insight Manually
-        </a>
-        <a href="{{ url_for('schema_diff.index') }}"
-           class="dba-side-link {% if request.blueprint == 'schema_diff' %}active{% endif %}">
-            <i class="ti ti-git-compare" aria-hidden="true"></i>Schema Diff
-        </a>
-        <a href="{{ url_for('service_management.list_services') }}"
-           class="dba-side-link {% if request.blueprint == 'service_management' %}active{% endif %}">
-            <i class="ti ti-list-details" aria-hidden="true"></i>Service Management
-        </a>
-        <a href="{{ url_for('index_tester.index') }}"
-           class="dba-side-link {% if request.blueprint == 'index_tester' %}active{% endif %}">
-            <i class="ti ti-test-pipe" aria-hidden="true"></i>Index Impact Tester
-        </a>
-        <span class="dba-side-link disabled"><i class="ti ti-device-floppy" aria-hidden="true"></i>Backup</span>
-        <a href="{{ url_for('users.index') }}"
-           class="dba-side-link {% if request.blueprint == 'users' %}active{% endif %}">
-            <i class="ti ti-users" aria-hidden="true"></i>Users &amp; Privileges
-        </a>
-        <span class="dba-side-link disabled"><i class="ti ti-file-text" aria-hidden="true"></i>Logs</span>
-
-        <div class="dba-side-group">Administration</div>
-        {% if current_user.is_authenticated and current_user.role.value == "admin" %}
-        <a href="{{ url_for('admin.list_users') }}"
-           class="dba-side-link {% if request.blueprint == 'admin' %}active{% endif %}">
-            <i class="ti ti-shield-lock" aria-hidden="true"></i>RBAC
-        </a>
-        {% else %}
-        <span class="dba-side-link disabled"><i class="ti ti-shield-lock" aria-hidden="true"></i>RBAC</span>
-        {% endif %}
-        <a href="{{ url_for('settings.index') }}"
-           class="dba-side-link {% if request.blueprint == 'settings' %}active{% endif %}">
-            <i class="ti ti-settings" aria-hidden="true"></i>Settings
-        </a>
+        {% endfor %}
+        {% endfor %}
     </nav>
 
     <div class="dba-side-footer">

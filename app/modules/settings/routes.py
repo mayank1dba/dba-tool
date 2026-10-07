@@ -2,21 +2,33 @@
 Settings module.
 
 - Per-account display preferences (theme + contrast) — any authenticated
-  role can change their own, no RBAC gate beyond @login_required.
-- Settings -> Integrations -> Outbound Email — ADMIN-only SMTP/SES
-  configuration, backed by app/models/email_settings.py and
-  app/services/email_service.py. Save/Test Connection/Send Test Email are
-  all gated by role_required(ToolRole.ADMIN); the GET page only includes
-  the integration section in its response at all for an ADMIN viewer.
+  role can change their own, no RBAC gate beyond @login_required. NOT
+  touched by RBAC V2 Phase 3A — ordinary settings behavior is explicitly
+  out of scope for this phase's pilot.
+- Settings -> Integrations -> Outbound Email — RBAC V2 (Phase 3A) pilot:
+  Save/Toggle/Test Connection/Send Test Email are gated by
+  permission_required("settings.manage") instead of the legacy
+  role_required(ToolRole.ADMIN). The GET page's own context-inclusion
+  check (further below, deciding whether to even pass the Outbound Email
+  integration's data to the template at all) now ALSO uses
+  current_user.has_permission("settings.manage") — previously it checked
+  the legacy current_user.role == ToolRole.ADMIN directly, which meant a
+  custom role explicitly granted settings.manage would never see the
+  Integrations card at all (the template wraps the whole section in
+  `{% if email_settings %}`, and that context var was only ever populated
+  for the legacy admin enum). This is UI-only — the real security
+  boundary remains the mutation endpoints' own permission_required()
+  checks, unchanged — but it must track the same permission those
+  endpoints enforce, not a different, legacy signal.
 """
 
 from flask import Blueprint, jsonify, render_template, request
 from flask_login import current_user, login_required
 
-from app.auth import role_required
+from app.auth import permission_required
 from app.extensions import db
 from app.models.email_settings import EmailSettings, PROVIDERS, SECURITY_MODES
-from app.models.tool_user import ToolRole, is_valid_email, normalize_email
+from app.models.tool_user import is_valid_email, normalize_email
 from app.services import email_service
 from app.services.crypto_service import encrypt_password
 
@@ -37,7 +49,7 @@ THEME_LABELS = {
 @login_required
 def index():
     context = dict(themes=THEMES, theme_labels=THEME_LABELS, contrasts=CONTRASTS)
-    if current_user.role == ToolRole.ADMIN:
+    if current_user.has_permission("settings.manage"):
         settings = email_service.get_settings()
         status_label, status_variant, configured = email_service.describe_status(settings)
         context.update(
@@ -164,7 +176,7 @@ def _apply_common_fields(settings, data):
 
 
 @settings_bp.route("/api/email", methods=["POST"])
-@role_required(ToolRole.ADMIN)
+@permission_required("settings.manage")
 def save_email_settings():
     """
     The config modal's single "Save & Enable" action. `enabled` in the
@@ -208,7 +220,7 @@ def save_email_settings():
 
 
 @settings_bp.route("/api/email/toggle", methods=["POST"])
-@role_required(ToolRole.ADMIN)
+@permission_required("settings.manage")
 def toggle_email_enabled():
     """
     The card's direct ON/OFF switch — used only when the integration is
@@ -272,7 +284,7 @@ def _draft_settings_from_payload(data: dict, base: EmailSettings) -> EmailSettin
 
 
 @settings_bp.route("/api/email/test-connection", methods=["POST"])
-@role_required(ToolRole.ADMIN)
+@permission_required("settings.manage")
 def test_email_connection():
     """
     Tests the modal's current form values when provided (so an admin can
@@ -287,7 +299,7 @@ def test_email_connection():
 
 
 @settings_bp.route("/api/email/test-send", methods=["POST"])
-@role_required(ToolRole.ADMIN)
+@permission_required("settings.manage")
 def test_email_send():
     """Bypasses the enabled gate and the rate limiter — an admin-
     triggered test must never be blocked by the very cooldown meant for

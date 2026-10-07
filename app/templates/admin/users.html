@@ -6,9 +6,11 @@
         <div class="dba-page-title">Tool Users</div>
         <div class="dba-page-sub">Manage who can access this tool and what they can do.</div>
     </div>
+    {% if current_user.has_permission("rbac.manage") %}
     <a href="{{ url_for('admin.new_user') }}" class="btn btn-primary btn-sm d-flex align-items-center gap-1">
         <i class="ti ti-plus" aria-hidden="true"></i> Add user
     </a>
+    {% endif %}
 </div>
 
 {% with messages = get_flashed_messages(with_categories=true) %}
@@ -57,7 +59,15 @@
                     </div>
                 </td>
                 <td>
-                    {% if user.role.value == 'admin' %}<span class="dba-badge-r">Admin</span>
+                    {% if user.rbac_role %}
+                        {% if user.rbac_role.is_system %}
+                            {% set _k = user.rbac_role.key %}
+                            <span class="dba-badge-{{ 'r' if _k == 'admin' else ('b' if _k == 'dba' else ('g' if _k == 'readonly' else 'a')) }}">{{ user.rbac_role.display_name }}</span>
+                        {% else %}
+                            <span class="dba-badge-b">{{ user.rbac_role.display_name }}</span>
+                            <span class="dba-badge-a" style="font-size:9px" title="Custom role">Custom</span>
+                        {% endif %}
+                    {% elif user.role.value == 'admin' %}<span class="dba-badge-r">Admin</span>
                     {% elif user.role.value == 'dba' %}<span class="dba-badge-b">DBA</span>
                     {% elif user.role.value == 'readonly' %}<span class="dba-badge-g">Read-only</span>
                     {% else %}<span class="dba-badge-a">Viewer</span>{% endif %}
@@ -77,6 +87,7 @@
                     {% endif %}
                 </td>
                 <td class="text-end" style="padding-right:16px">
+                    {% if current_user.has_permission("rbac.manage") %}
                     <a href="{{ url_for('admin.edit_user', user_id=user.id) }}"
                        class="btn btn-sm btn-outline-secondary py-0 px-2" title="Edit">
                         <i class="ti ti-pencil" style="font-size:12px" aria-hidden="true"></i>
@@ -95,6 +106,7 @@
                             <i class="ti ti-trash" style="font-size:12px" aria-hidden="true"></i>
                         </button>
                     </form>
+                    {% endif %}
                     {% endif %}
                 </td>
             </tr>

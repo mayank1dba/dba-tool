@@ -6,5 +6,21 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+// Server-derived capability flags for the CURRENT viewer, read directly
+// by index_tester.js's itCan() helper — the one centralized place every
+// mutation control checks before rendering itself. index_impact.view
+// needs no flag here: reaching this page at all already required it
+// (permission_required("index_impact.view") on the index route).
+// Hiding these controls is UX/defense-in-depth only; every corresponding
+// endpoint independently re-checks the same permission server-side
+// regardless of what this object says.
+const IT_CAPS = {
+    manage_targets: {{ current_user.has_permission("index_impact.manage_targets")|tojson }},
+    test_connection: {{ current_user.has_permission("index_impact.test_connection")|tojson }},
+    run: {{ current_user.has_permission("index_impact.run")|tojson }},
+    export: {{ current_user.has_permission("index_impact.export")|tojson }},
+};
+</script>
 <script src="{{ url_for('static', filename='js/index_tester.js') }}?v={{ range(10000,99999)|random }}"></script>
 {% endblock %}

@@ -7,9 +7,11 @@
         <div class="dba-page-title">Servers</div>
         <div class="dba-page-sub">All registered database servers across projects. Row click opens edit.</div>
     </div>
+    {% if current_user.has_permission("servers.create") %}
     <a href="{{ url_for('servers.create_server') }}" class="btn btn-primary btn-sm d-flex align-items-center gap-1">
         <i class="ti ti-plus" aria-hidden="true"></i> New Server
     </a>
+    {% endif %}
 </div>
 
 {% set eng_counts = {} %}
@@ -129,21 +131,28 @@
                            class="btn btn-sm btn-outline-secondary py-0 px-1" title="Runtime queries">
                             <i class="ti ti-activity" style="font-size:13px" aria-hidden="true"></i>
                         </a>
+                        {% if current_user.has_permission("servers.edit") %}
                         <a href="{{ url_for('servers.edit_server', server_id=server.id) }}"
                            class="btn btn-sm btn-outline-secondary py-0 px-1" title="Edit">
                             <i class="ti ti-pencil" style="font-size:13px" aria-hidden="true"></i>
                         </a>
+                        {% endif %}
+                        {% if current_user.has_permission("servers.delete") %}
                         <form action="{{ url_for('servers.delete_server', server_id=server.id) }}" method="post" class="d-inline"
                               onsubmit="return confirm('Delete server {{ server.name }}?');">
                             <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Delete">
                                 <i class="ti ti-trash" style="font-size:13px" aria-hidden="true"></i>
                             </button>
                         </form>
+                        {% endif %}
                     </td>
                 </tr>
                 {% else %}
                 <tr><td colspan="8" class="text-center py-5" style="color:var(--dba-text-4)">
-                    No servers yet. <a href="{{ url_for('servers.create_server') }}">Add your first server</a>.
+                    No servers yet.
+                    {% if current_user.has_permission("servers.create") %}
+                    <a href="{{ url_for('servers.create_server') }}">Add your first server</a>.
+                    {% endif %}
                 </td></tr>
                 {% endfor %}
             </tbody>

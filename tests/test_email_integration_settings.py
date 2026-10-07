@@ -410,7 +410,13 @@ def test_password_never_rendered_in_page(app, db):
 def test_non_admin_cannot_save_email_settings(app, db, role):
     client = _login(app, db, role, f"noadmin_save_{role.value}")
     resp = client.post("/settings/api/email", json=_minimal_payload())
-    assert resp.status_code == 302
+    # RBAC V2 Phase 3A pilot: /settings/api/email* is now gated by
+    # permission_required("settings.manage"), which returns 403 JSON for
+    # a denied API request instead of the legacy 302 HTML redirect — see
+    # app/auth.py::permission_required()'s docstring. Still a denial,
+    # just a different (and more correct, for a JSON endpoint) shape.
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
     with app.app_context():
         settings = EmailSettings.query.first()
         assert settings is None or settings.smtp_host != "smtp.example.com"
@@ -421,7 +427,8 @@ def test_non_admin_cannot_test_connection(app, db, fake_smtp, role):
     _configure_mail(app)
     client = _login(app, db, role, f"noadmin_conn_{role.value}")
     resp = client.post("/settings/api/email/test-connection")
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 @pytest.mark.parametrize("role", [ToolRole.VIEWER, ToolRole.READONLY, ToolRole.DBA])
@@ -429,7 +436,8 @@ def test_non_admin_cannot_send_test_email(app, db, fake_smtp, role):
     _configure_mail(app)
     client = _login(app, db, role, f"noadmin_send_{role.value}")
     resp = client.post("/settings/api/email/test-send", json={"to": "x@example.com"})
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_admin_can_test_connection(app, db, fake_smtp):
@@ -594,7 +602,8 @@ def test_toggle_on_refused_when_never_configured(app, db):
 def test_non_admin_cannot_use_toggle_endpoint(app, db, role):
     client = _login(app, db, role, f"noadmin_toggle_{role.value}")
     resp = client.post("/settings/api/email/toggle", json={"enabled": True})
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── Dry-run Test Connection / Send Test Email against unsaved form values ──

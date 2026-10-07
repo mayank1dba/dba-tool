@@ -54,18 +54,24 @@ def test_viewer_cannot_access_wizard_page(client_as, db):
 
 def test_viewer_cannot_call_test_ssh(client_as, db, fake_ssh):
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/test-ssh", json=_creds())
-    assert resp.status_code == 302
+    # RBAC V2 Phase 3B: /slow-log/api/* now uses permission_required(),
+    # which returns 403 JSON for a denied API request instead of the
+    # legacy 302 HTML redirect.
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_viewer_cannot_call_detect_log(client_as, db, fake_ssh):
     resp = client_as(ToolRole.VIEWER).post(
         "/slow-log/api/detect-log", json={**_creds(), "server_id": 1})
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_viewer_cannot_call_estimate(client_as, db, fake_ssh):
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/estimate", json=_process_payload())
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── 5. viewer denial never invokes SSH client creation ──────────────────
@@ -86,7 +92,7 @@ def test_viewer_denial_never_creates_ssh_client(client_as, db, monkeypatch):
         ("/slow-log/api/process", _process_payload()),
     ]:
         resp = client_as(ToolRole.VIEWER).post(path, json=payload)
-        assert resp.status_code == 302, f"{path} did not deny viewer"
+        assert resp.status_code == 403, f"{path} did not deny viewer"
 
     assert calls == []
 
@@ -148,7 +154,8 @@ def test_readonly_can_call_detect_log(client_as, db, fake_ssh):
 
 def test_readonly_cannot_call_process(client_as, db, fake_ssh):
     resp = client_as(ToolRole.READONLY).post("/slow-log/api/process", json=_process_payload())
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── 10. DBA can call /api/process ────────────────────────────────────────
@@ -164,17 +171,20 @@ def test_dba_can_call_process(client_as, db, fake_ssh, monkeypatch):
 
 def test_viewer_cannot_read_status(client_as, db):
     resp = client_as(ToolRole.VIEWER).get("/slow-log/api/status/abc12345")
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_viewer_cannot_read_results(client_as, db):
     resp = client_as(ToolRole.VIEWER).get("/slow-log/api/results/abc12345")
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_viewer_cannot_export(client_as, db):
     resp = client_as(ToolRole.VIEWER).get("/slow-log/api/export/abc12345")
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── 12. readonly can read status/results/export ──────────────────────────
@@ -201,7 +211,8 @@ def test_readonly_can_export(client_as, db):
 
 def test_viewer_cannot_call_cleanup(client_as, db):
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/cleanup/abc12345")
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_readonly_can_call_cleanup(client_as, db):
@@ -217,7 +228,7 @@ def test_denied_estimate_never_calls_exec_command(client_as, db, monkeypatch):
     monkeypatch.setattr(ssh_service_module, "exec_command",
                         lambda *a, **kw: calls.append(1))
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/estimate", json=_process_payload())
-    assert resp.status_code == 302
+    assert resp.status_code == 403
     assert calls == []
 
 
@@ -229,7 +240,7 @@ def test_denied_process_never_calls_run_job(client_as, db, monkeypatch):
                         lambda target, args=(), daemon=None: calls.append(("thread", target)) or
                         type("F", (), {"start": lambda self: None})())
     resp = client_as(ToolRole.READONLY).post("/slow-log/api/process", json=_process_payload())
-    assert resp.status_code == 302
+    assert resp.status_code == 403
     assert calls == []
 
 
@@ -243,5 +254,5 @@ def test_denied_detect_log_never_calls_get_client(client_as, db, monkeypatch):
     monkeypatch.setattr(ssh_service_module, "get_client", spy)
     resp = client_as(ToolRole.VIEWER).post(
         "/slow-log/api/detect-log", json={**_creds(), "server_id": 1})
-    assert resp.status_code == 302
+    assert resp.status_code == 403
     assert calls == []

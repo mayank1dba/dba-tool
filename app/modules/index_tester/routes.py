@@ -48,12 +48,10 @@ import time
 from datetime import datetime
 
 from flask import Blueprint, Response, current_app, jsonify, render_template, request
-from flask_login import login_required
 
-from app.auth import min_role_required
+from app.auth import permission_required
 from app.extensions import db
 from app.models import LoadTestRun, LoadTestServer
-from app.models.tool_user import ToolRole
 from app.modules.index_tester.load_runner import MAX_WORKER_THREADS, OP_TYPES, LoadRunner
 from app.modules.index_tester.schema_reader import SchemaReader
 from app.modules.index_tester.sql_guard import (
@@ -111,7 +109,7 @@ def _validate_host_port(hostname: str, port) -> str | None:
 
 
 @index_tester_bp.route("/")
-@login_required
+@permission_required("index_impact.view")
 def index():
     return render_template("index_tester/index.html")
 
@@ -119,7 +117,7 @@ def index():
 # ── load test servers ───────────────────────────────────────────────────
 
 @index_tester_bp.route("/api/servers")
-@login_required
+@permission_required("index_impact.view")
 def api_list_servers():
     servers = LoadTestServer.query.filter_by(is_active=True).order_by(LoadTestServer.name.asc()).all()
     return jsonify([{
@@ -130,7 +128,7 @@ def api_list_servers():
 
 
 @index_tester_bp.route("/api/servers", methods=["POST"])
-@min_role_required(ToolRole.ADMIN)
+@permission_required("index_impact.manage_targets")
 def api_create_server():
     """
     ADMIN-only: registering a load-test target is the point at which a
@@ -183,7 +181,7 @@ def api_create_server():
 
 
 @index_tester_bp.route("/api/servers/<int:server_id>", methods=["DELETE"])
-@min_role_required(ToolRole.ADMIN)
+@permission_required("index_impact.manage_targets")
 def api_delete_server(server_id):
     server = LoadTestServer.query.get_or_404(server_id)
     try:
@@ -197,7 +195,7 @@ def api_delete_server(server_id):
 
 
 @index_tester_bp.route("/api/servers/<int:server_id>/test-conn", methods=["POST"])
-@login_required
+@permission_required("index_impact.test_connection")
 def api_test_connection(server_id):
     server = LoadTestServer.query.get_or_404(server_id)
     database = request.get_json(silent=True) and request.get_json(silent=True).get("database")
@@ -208,7 +206,7 @@ def api_test_connection(server_id):
 # ── schema ───────────────────────────────────────────────────────────────
 
 @index_tester_bp.route("/api/schema/<int:server_id>")
-@login_required
+@permission_required("index_impact.view")
 def api_read_schema(server_id):
     server = LoadTestServer.query.get_or_404(server_id)
     database = request.args.get("database", "")
@@ -366,7 +364,7 @@ def _validate_start_payload(data: dict):
 
 
 @index_tester_bp.route("/api/start", methods=["POST"])
-@min_role_required(ToolRole.DBA)
+@permission_required("index_impact.run")
 def api_start():
     data = request.get_json() or {}
     server, error = _validate_start_payload(data)
@@ -488,7 +486,7 @@ def _finish(run: LoadTestRun, status: str) -> None:
 
 
 @index_tester_bp.route("/api/runs/<int:run_id>/abort", methods=["PATCH"])
-@min_role_required(ToolRole.DBA)
+@permission_required("index_impact.run")
 def api_abort_run(run_id):
     run = LoadTestRun.query.get_or_404(run_id)
     if run.status not in ("pending", "running"):
@@ -520,7 +518,7 @@ def _phase_snapshot(results_text):
 
 
 @index_tester_bp.route("/api/status/<int:run_id>")
-@login_required
+@permission_required("index_impact.view")
 def api_status(run_id):
     run = LoadTestRun.query.get_or_404(run_id)
 
@@ -617,7 +615,7 @@ def api_status(run_id):
 # ── history / results ────────────────────────────────────────────────────
 
 @index_tester_bp.route("/api/runs")
-@login_required
+@permission_required("index_impact.view")
 def api_list_runs():
     page = request.args.get("page", 1, type=int)
     page_size = min(request.args.get("page_size", 25, type=int), 100)
@@ -640,7 +638,7 @@ def api_list_runs():
 
 
 @index_tester_bp.route("/api/runs/<int:run_id>")
-@login_required
+@permission_required("index_impact.view")
 def api_get_run(run_id):
     run = LoadTestRun.query.get_or_404(run_id)
     return jsonify({
@@ -668,7 +666,7 @@ def api_get_run(run_id):
 #    step — imported lazily so this module still loads cleanly until then) ──
 
 @index_tester_bp.route("/api/runs/<int:run_id>/export")
-@login_required
+@permission_required("index_impact.export")
 def api_export_run(run_id):
     run = LoadTestRun.query.get_or_404(run_id)
     try:
@@ -683,7 +681,7 @@ def api_export_run(run_id):
 
 
 @index_tester_bp.route("/api/runs/<int:run_id>/email", methods=["POST"])
-@login_required
+@permission_required("index_impact.export")
 def api_email_run(run_id):
     run = LoadTestRun.query.get_or_404(run_id)
     data = request.get_json() or {}

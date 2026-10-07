@@ -4,8 +4,10 @@ Authentication and authorisation for the DBA Ops Tool.
 Provides:
   init_auth(app)          — wire Flask-Login into the app
   login_required          — re-export from flask_login (already imported everywhere)
-  role_required(*roles)   — decorator: allow only listed roles
-  min_role_required(role) — decorator: allow role >= minimum level
+  role_required(*roles)   — decorator: allow only listed roles (legacy, ToolRole-based)
+  min_role_required(role) — decorator: allow role >= minimum level (legacy, ToolRole-based)
+  permission_required(key) — decorator: allow only current_user.has_permission(key)
+                             (RBAC V2, Phase 3A — see its own docstring below)
 """
 
 import logging
@@ -13,7 +15,7 @@ import secrets
 from datetime import datetime, timedelta
 from functools import wraps
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import (
     LoginManager,
     current_user,
@@ -105,6 +107,165 @@ def min_role_required(min_role: ToolRole):
             return fn(*args, **kwargs)
         return wrapper
     return decorator
+
+
+# ── RBAC V2 — permission_required (Phase 3A) ────────────────────────────
+#
+# A parallel, permission-key-based gate alongside role_required/
+# min_role_required above — both of which remain completely unchanged
+# and in use everywhere except this phase's two pilot modules (Query
+# Monitor, Settings email administration). See app/models/rbac.py's
+# module docstring for why the two systems coexist.
+#
+# The one real behavior difference from the legacy decorators: an
+# *authenticated but unauthorized* request to a JSON/API-shaped path
+# gets a 403 JSON body instead of an HTML redirect — the legacy
+# decorators' "always redirect, even for /api/* JSON endpoints" behavior
+# is a known, separately-tracked app-wide gap (see query_monitor/
+# routes.py's own pre-existing docstring) that this phase deliberately
+# starts closing, ONLY for the routes it migrates. An *unauthenticated*
+# request is untouched either way — @login_required's own
+# unauthorized_handler (above) still runs first and still redirects to
+# the login page, exactly as before.
+
+def _wants_json_response() -> bool:
+    """
+    Heuristic for "this looks like an API/AJAX call, not a page
+    navigation" — consistent with this app's own existing URL
+    convention (every AJAX/fetch endpoint in every module puts "/api/"
+    in its path; confirmed across all 18 blueprints during the Phase 1
+    audit), plus a standard Accept-header fallback for any request that
+    doesn't follow that convention (e.g. a raw `fetch()` that sets
+    `Accept: application/json` against a non-"/api/" path).
+    """
+    if "/api/" in request.path:
+        return True
+    if request.is_json:
+        return True
+    best = request.accept_mimetypes.best_match(["application/json", "text/html"])
+    return best == "application/json"
+
+
+def _deny_unauthorized(message: str):
+    """
+    The one centralized "authenticated but not permitted" response,
+    shared by permission_required below. Deliberately NOT retrofitted
+    into role_required/min_role_required in this phase — doing so would
+    change denial behavior for every route still using them (i.e.
+    everything outside this phase's two pilot modules), which is exactly
+    the kind of unscoped, hard-to-review behavior change Phase 3A's
+    instructions rule out. It's written as a standalone function
+    specifically so a later phase CAN point the legacy decorators at it
+    too, without duplicating this logic again at that time.
+    """
+    if _wants_json_response():
+        return jsonify({"ok": False, "message": message}), 403
+    flash(message, "danger")
+    return redirect(url_for("dashboard.index"))
+
+
+def permission_required(permission_key: str):
+    """
+    RBAC V2 (Phase 3A) — gate a route on a specific permission key
+    (app/models/rbac.py's Permission catalog) rather than a role tier.
+
+    Fails safe for a programming/configuration error: if `permission_key`
+    doesn't exist in the Permission table at all, the request is denied
+    for EVERY user, including ADMIN — a typo'd or removed permission key
+    must never silently become either "nobody can reach this" being
+    mistaken for a real access-control decision, or (worse) "everybody
+    can reach this" via some fallback. This is checked fresh on every
+    call (not cached at decoration time), so it also catches a
+    permission that existed when the route was written but was later
+    removed from the catalog. The ADMIN implicit-all shortcut
+    (ToolUser.has_permission() -> Role.has_permission(), see
+    app/models/rbac.py) is never even reached in this case — the
+    catalog-existence check runs first.
+    """
+    def decorator(fn):
+        @wraps(fn)
+        @login_required
+        def wrapper(*args, **kwargs):
+            from app.models.rbac import Permission  # local import: RBAC V2 models
+                                                      # must not become a hard,
+                                                      # module-load-time dependency
+                                                      # of app/auth.py itself
+            if Permission.query.filter_by(key=permission_key).first() is None:
+                logger.error(
+                    "permission_required() references unknown permission key "
+                    "%r (method=%s path=%s) — denying unconditionally. This is "
+                    "a programming/configuration error, not an access-control "
+                    "decision: fix the decorator's permission_key or add the "
+                    "missing Permission row.",
+                    permission_key, request.method, request.path,
+                )
+                return _deny_unauthorized("This action is not available.")
+
+            if not current_user.has_permission(permission_key):
+                # WARNING-level, user+permission+method+path only — never
+                # the request body (which could carry a password/SMTP
+                # credential/token on these very routes).
+                logger.warning(
+                    "Permission denied: user=%s permission=%s method=%s path=%s",
+                    current_user.username, permission_key, request.method, request.path,
+                )
+                return _deny_unauthorized("You don't have permission to do that.")
+
+            return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+# ── Minimal session-bound CSRF token (Phase 5) ──────────────────────────
+#
+# This application has NO CSRF framework anywhere (no Flask-WTF, no
+# CSRFProtect, no csrf_token on any existing form/fetch call — confirmed
+# by grep across the whole codebase during Phase 5). That is a real,
+# pre-existing, app-wide gap affecting every mutating route in every
+# module, not something introduced here, and fixing it everywhere is a
+# large, separately-reviewable change (it touches every POST/DELETE/PATCH
+# route and every template that submits one). Pulling in a full framework
+# silently, scoped to one new endpoint, would be exactly the kind of
+# unrequested, unrelated-seeming change this project's conventions avoid.
+#
+# What IS added here, narrowly, for Phase 5's new role-permission mutation
+# endpoint only: a small session-bound random token (`generate_csrf_token`,
+# exposed to Jinja as the `csrf_token()` global — the same function name
+# Flask-WTF itself uses, so adopting that framework later would not even
+# need a template rename), checked via `validate_csrf_token` against an
+# `X-CSRF-Token` request header. This blocks a classic cross-site form
+# POST (which cannot read the page to obtain the token, and cannot set a
+# custom header cross-origin without triggering a CORS preflight this app
+# never answers), without claiming to be a general CSRF solution — it
+# protects exactly the one endpoint it is applied to, and no other.
+#
+# Flagging prominently: every other existing mutating endpoint in this
+# application (Projects/Servers CRUD, Service Management, Index Impact
+# Tester, Admin user management, Settings, Slow Log, etc.) remains
+# unprotected against CSRF today. Extending this — or adopting a real
+# framework — application-wide is a separate, explicit decision for a
+# future phase, not something this change silently expands to cover.
+
+def generate_csrf_token() -> str:
+    """Returns this session's CSRF token, creating one on first use.
+    Exposed to templates as the `csrf_token()` Jinja global."""
+    from flask import session
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf_token"] = token
+    return token
+
+
+def validate_csrf_token(submitted) -> bool:
+    """Constant-time comparison against this session's own token. False
+    for a missing/blank submitted value or a session with no token yet
+    (i.e. the page was never actually loaded in this session first)."""
+    from flask import session
+    expected = session.get("_csrf_token")
+    if not submitted or not expected:
+        return False
+    return secrets.compare_digest(str(submitted), expected)
 
 
 # ── Login / logout routes ─────────────────────────────────────────────

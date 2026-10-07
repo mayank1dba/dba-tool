@@ -32,7 +32,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, render_template, request
-from flask_login import login_required
+
+from app.auth import permission_required
 
 from app.modules.log_analyzer.path_safety import (
     PathValidationError, resolve_within_root, validate_date_component,
@@ -210,14 +211,14 @@ def receive_log():
 
 # ── UI ────────────────────────────────────────────────────────────────────
 @log_analyzer_bp.route("/")
-@login_required
+@permission_required("slow_log_insights.view")
 def index():
     return render_template("slow_log_insights/index.html")
 
 
 # ── list servers that have logs ───────────────────────────────────────────
 @log_analyzer_bp.route("/api/servers")
-@login_required
+@permission_required("slow_log_insights.view")
 def list_servers():
     root = _log_root()
     servers = []
@@ -239,7 +240,7 @@ def list_servers():
 
 # ── list files for a server ───────────────────────────────────────────────
 @log_analyzer_bp.route("/api/files/<server_name>")
-@login_required
+@permission_required("slow_log_insights.view")
 def list_files(server_name: str):
     d = _log_root() / server_name
     if not d.exists():
@@ -259,7 +260,7 @@ def list_files(server_name: str):
 
 # ── trigger parse ─────────────────────────────────────────────────────────
 @log_analyzer_bp.route("/api/parse", methods=["POST"])
-@login_required
+@permission_required("slow_log_insights.view")
 def trigger_parse():
     data   = request.get_json() or {}
     server = data.get("server", "").strip()
@@ -281,7 +282,7 @@ def trigger_parse():
 
 # ── poll job status ───────────────────────────────────────────────────────
 @log_analyzer_bp.route("/api/status/<job_id>")
-@login_required
+@permission_required("slow_log_insights.view")
 def job_status(job_id: str):
     job = _jobs.get(job_id)
     if not job:
@@ -291,7 +292,7 @@ def job_status(job_id: str):
 
 # ── get results ───────────────────────────────────────────────────────────
 @log_analyzer_bp.route("/api/results/<server_name>/<date>")
-@login_required
+@permission_required("slow_log_insights.view")
 def get_results(server_name: str, date: str):
     result_file = _log_root() / ".meta" / f"{server_name}_{date}_results.json"
     if not result_file.exists():
@@ -304,7 +305,7 @@ def get_results(server_name: str, date: str):
 
 # ── export CSV ────────────────────────────────────────────────────────────
 @log_analyzer_bp.route("/api/export/<server_name>/<date>")
-@login_required
+@permission_required("slow_log_insights.view")
 def export_csv(server_name: str, date: str):
     import csv, io
     from flask import Response
@@ -331,7 +332,7 @@ def export_csv(server_name: str, date: str):
 
 # ── manual cleanup ────────────────────────────────────────────────────────
 @log_analyzer_bp.route("/api/cleanup", methods=["POST"])
-@login_required
+@permission_required("slow_log_insights.view")
 def manual_cleanup():
     freed, count = _do_cleanup()
     return jsonify({"freed_mb": freed, "files_deleted": count})

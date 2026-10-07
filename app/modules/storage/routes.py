@@ -10,9 +10,9 @@ import csv
 import io
 import logging
 
-from flask_login import login_required
 from flask import Blueprint, Response, current_app, jsonify, render_template, request
 
+from app.auth import permission_required
 from app.models.project import Project
 from app.models.server import Server
 from app.modules.storage.checks import run_storage_check
@@ -29,7 +29,7 @@ storage_bp = Blueprint("storage", __name__, template_folder="../../templates/sto
 
 
 @storage_bp.route("/")
-@login_required
+@permission_required("storage.view")
 def index():
     project_id_filter = request.args.get("project_id", type=int)
 
@@ -49,7 +49,7 @@ def index():
 
 
 @storage_bp.route("/check/<int:server_id>")
-@login_required
+@permission_required("storage.view")
 def check_server(server_id: int):
     server = Server.query.get_or_404(server_id)
 
@@ -74,7 +74,7 @@ def check_server(server_id: int):
 
 
 @storage_bp.route("/server/<int:server_id>/databases")
-@login_required
+@permission_required("storage.view")
 def all_databases(server_id: int):
     """Dedicated full-page list of every database/schema on this server, no LIMIT."""
     server = Server.query.get_or_404(server_id)
@@ -95,7 +95,7 @@ def all_databases(server_id: int):
 
 
 @storage_bp.route("/server/<int:server_id>/database/<db_name>/tables")
-@login_required
+@permission_required("storage.view")
 def database_tables(server_id: int, db_name: str):
     """Dedicated full-page list of every table/collection in one database."""
     server = Server.query.get_or_404(server_id)
@@ -118,7 +118,7 @@ def database_tables(server_id: int, db_name: str):
 
 
 @storage_bp.route("/server/<int:server_id>/table/<db_name>/<table_name>/indexes")
-@login_required
+@permission_required("storage.view")
 def table_indexes(server_id: int, db_name: str, table_name: str):
     """Dedicated full-page list of indexes for one table/collection."""
     server = Server.query.get_or_404(server_id)
@@ -143,7 +143,7 @@ def table_indexes(server_id: int, db_name: str, table_name: str):
 
 
 @storage_bp.route("/server/<int:server_id>/table/<db_name>/<table_name>/columns")
-@login_required
+@permission_required("storage.view")
 def table_columns(server_id: int, db_name: str, table_name: str):
     """Dedicated full-page list of columns for one table (MySQL/PostgreSQL only)."""
     server = Server.query.get_or_404(server_id)
@@ -186,7 +186,7 @@ def _csv_response(filename: str, header: list, rows: list) -> Response:
 
 
 @storage_bp.route("/server/<int:server_id>/databases/export.csv")
-@login_required
+@permission_required("storage.export")
 def export_databases_csv(server_id: int):
     server = Server.query.get_or_404(server_id)
     connect_timeout = current_app.config["REMOTE_CONNECT_TIMEOUT_SECONDS"]
@@ -204,7 +204,7 @@ def export_databases_csv(server_id: int):
 
 
 @storage_bp.route("/server/<int:server_id>/database/<db_name>/tables/export.csv")
-@login_required
+@permission_required("storage.export")
 def export_tables_csv(server_id: int, db_name: str):
     server = Server.query.get_or_404(server_id)
     connect_timeout = current_app.config["REMOTE_CONNECT_TIMEOUT_SECONDS"]
@@ -223,7 +223,7 @@ def export_tables_csv(server_id: int, db_name: str):
 
 
 @storage_bp.route("/server/<int:server_id>/table/<db_name>/<table_name>/indexes/export.csv")
-@login_required
+@permission_required("storage.export")
 def export_indexes_csv(server_id: int, db_name: str, table_name: str):
     server = Server.query.get_or_404(server_id)
     connect_timeout = current_app.config["REMOTE_CONNECT_TIMEOUT_SECONDS"]
@@ -246,7 +246,7 @@ def export_indexes_csv(server_id: int, db_name: str, table_name: str):
 
 
 @storage_bp.route("/server/<int:server_id>/table/<db_name>/<table_name>/columns/export.csv")
-@login_required
+@permission_required("storage.export")
 def export_columns_csv(server_id: int, db_name: str, table_name: str):
     server = Server.query.get_or_404(server_id)
     connect_timeout = current_app.config["REMOTE_CONNECT_TIMEOUT_SECONDS"]

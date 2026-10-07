@@ -81,7 +81,13 @@ def test_viewer_cannot_soft_cancel(client_as, db):
     response = client.post("/query-monitor/api/kill",
                             json={"server_id": server.id, "thread_id": 1,
                                   "kill_mode": "soft"})
-    assert response.status_code == 302
+    # RBAC V2 Phase 3A pilot: /query-monitor/api/* is now gated by
+    # permission_required(), which returns 403 JSON for a denied API
+    # request instead of the legacy 302 HTML redirect — see
+    # app/auth.py::permission_required()'s docstring. Still a denial,
+    # just a different (and more correct, for a JSON endpoint) shape.
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 def test_readonly_cannot_soft_cancel(client_as, db):
@@ -90,7 +96,8 @@ def test_readonly_cannot_soft_cancel(client_as, db):
     response = client.post("/query-monitor/api/kill",
                             json={"server_id": server.id, "thread_id": 1,
                                   "kill_mode": "soft"})
-    assert response.status_code == 302
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 def test_viewer_cannot_hard_kill(client_as, db):
@@ -99,7 +106,8 @@ def test_viewer_cannot_hard_kill(client_as, db):
     response = client.post("/query-monitor/api/kill",
                             json={"server_id": server.id, "thread_id": 1,
                                   "kill_mode": "hard"})
-    assert response.status_code == 302
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 def test_viewer_cannot_bulk_kill(client_as, db):
@@ -107,7 +115,8 @@ def test_viewer_cannot_bulk_kill(client_as, db):
     client = client_as(ToolRole.VIEWER)
     response = client.post("/query-monitor/api/bulk-kill",
                             json={"server_id": server.id, "thread_ids": [1, 2]})
-    assert response.status_code == 302
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 def test_viewer_cannot_explain(client_as, db):
@@ -116,7 +125,8 @@ def test_viewer_cannot_explain(client_as, db):
     response = client.post("/query-monitor/api/explain",
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain"})
-    assert response.status_code == 302
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 def test_viewer_cannot_explain_analyze(client_as, db):
@@ -125,7 +135,8 @@ def test_viewer_cannot_explain_analyze(client_as, db):
     response = client.post("/query-monitor/api/explain",
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain_analyze"})
-    assert response.status_code == 302
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 def test_readonly_cannot_explain_analyze(client_as, db):
@@ -134,7 +145,8 @@ def test_readonly_cannot_explain_analyze(client_as, db):
     response = client.post("/query-monitor/api/explain",
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain_analyze"})
-    assert response.status_code == 302
+    assert response.status_code == 403
+    assert response.get_json()["ok"] is False
 
 
 # ── dba and admin roles are still authorized ────────────────────────────
@@ -215,7 +227,7 @@ def test_viewer_denied_kill_does_not_call_kill_single(client_as, db, monkeypatch
                             json={"server_id": server.id, "thread_id": 1,
                                   "kill_mode": "soft"})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []
 
 
@@ -232,7 +244,7 @@ def test_readonly_denied_hard_kill_does_not_call_kill_single(client_as, db, monk
                             json={"server_id": server.id, "thread_id": 1,
                                   "kill_mode": "hard"})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []
 
 
@@ -248,7 +260,7 @@ def test_viewer_denied_bulk_kill_does_not_call_bulk_kill_mysql(client_as, db, mo
     response = client.post("/query-monitor/api/bulk-kill",
                             json={"server_id": server.id, "thread_ids": [1, 2, 3]})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []
 
 
@@ -264,7 +276,7 @@ def test_readonly_denied_bulk_kill_does_not_call_bulk_kill_mysql(client_as, db, 
     response = client.post("/query-monitor/api/bulk-kill",
                             json={"server_id": server.id, "thread_ids": [1]})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []
 
 
@@ -281,7 +293,7 @@ def test_viewer_denied_explain_does_not_call_run_explain(client_as, db, monkeypa
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain"})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []
 
 
@@ -298,7 +310,7 @@ def test_viewer_denied_explain_analyze_does_not_call_run_explain(client_as, db, 
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain_analyze"})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []
 
 
@@ -315,5 +327,5 @@ def test_readonly_denied_explain_analyze_does_not_call_run_explain(client_as, db
                             json={"server_id": server.id, "query": "SELECT 1",
                                   "explain_mode": "explain_analyze"})
 
-    assert response.status_code == 302
+    assert response.status_code == 403
     assert calls == []

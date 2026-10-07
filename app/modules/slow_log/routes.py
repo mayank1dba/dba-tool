@@ -29,9 +29,8 @@ from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, render_template, request
 
-from app.auth import min_role_required
+from app.auth import permission_required
 from app.models.server import Server
-from app.models.tool_user import ToolRole
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +105,7 @@ _jobs: dict[str, dict] = {}
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/")
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def index():
     from app.models.project import Project
     projects = Project.query.order_by(Project.name.asc()).all()
@@ -121,7 +120,7 @@ def index():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/test-ssh", methods=["POST"])
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def test_ssh():
     data = request.get_json()
     ssh_host_raw = data.get("ssh_host", "")
@@ -159,7 +158,7 @@ def test_ssh():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/detect-log", methods=["POST"])
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def detect_log():
     from app.modules.slow_log.ssh_service import SSHError, validate_ssh_target
 
@@ -263,7 +262,7 @@ def detect_log():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/estimate", methods=["POST"])
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def estimate():
     import shlex
 
@@ -362,7 +361,7 @@ def estimate():
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/process", methods=["POST"])
-@min_role_required(ToolRole.DBA)
+@permission_required("slow_log.process")
 def start_process():
     """
     DBA-minimum: this is the one slow_log route that actually mutates a
@@ -410,7 +409,7 @@ def start_process():
 
 
 @slow_log_bp.route("/api/status/<job_id>")
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def job_status(job_id: str):
     job = _jobs.get(job_id)
     if not job:
@@ -423,7 +422,7 @@ def job_status(job_id: str):
 
 
 @slow_log_bp.route("/api/results/<job_id>")
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def job_results(job_id: str):
     job = _jobs.get(job_id)
     if not job:
@@ -438,7 +437,7 @@ def job_results(job_id: str):
 # --------------------------------------------------------------------------
 
 @slow_log_bp.route("/api/export/<job_id>")
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def export_csv(job_id: str):
     from flask import Response
     job = _jobs.get(job_id)
@@ -465,7 +464,7 @@ def export_csv(job_id: str):
 
 
 @slow_log_bp.route("/api/cleanup/<job_id>", methods=["POST"])
-@min_role_required(ToolRole.READONLY)
+@permission_required("slow_log.view")
 def cleanup_job(job_id: str):
     """
     READONLY minimum, not DBA: this is the normal end-of-wizard step

@@ -118,12 +118,16 @@ def _process_payload(**overrides):
 
 def test_viewer_denied_process(client_as, db, fake_ssh):
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/process", json=_process_payload())
-    assert resp.status_code == 302
+    # RBAC V2 Phase 3B: /slow-log/api/* now uses permission_required(),
+    # returning 403 JSON for a denied API request instead of a 302 redirect.
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_readonly_denied_process(client_as, db, fake_ssh):
     resp = client_as(ToolRole.READONLY).post("/slow-log/api/process", json=_process_payload())
-    assert resp.status_code == 302
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 def test_denied_process_never_calls_get_client(client_as, db, monkeypatch):
@@ -138,7 +142,7 @@ def test_denied_process_never_calls_get_client(client_as, db, monkeypatch):
 
     monkeypatch.setattr(ssh_service_module, "get_client", spy)
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/process", json=_process_payload())
-    assert resp.status_code == 302
+    assert resp.status_code == 403
     assert calls == []
 
 

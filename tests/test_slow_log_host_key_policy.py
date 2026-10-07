@@ -166,7 +166,10 @@ def test_route_reports_error_without_crash_on_connection_failure(client_as, db, 
 
 def test_viewer_still_blocked_from_test_ssh(client_as, db, fake_ssh):
     resp = client_as(ToolRole.VIEWER).post("/slow-log/api/test-ssh", json=_creds())
-    assert resp.status_code == 302
+    # RBAC V2 Phase 3B: /slow-log/api/* now uses permission_required(),
+    # returning 403 JSON for a denied API request instead of a 302 redirect.
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── 15. READONLY mocked SSH flow still works ──────────────────────────────

@@ -29,15 +29,30 @@
             </div>
             <div class="col-md-6">
                 <label class="form-label">Role *</label>
-                <select name="role" class="form-select">
-                    {% for r in roles %}
-                    <option value="{{ r.value }}" {% if form.get('role', 'readonly') == r.value %}selected{% endif %}>
-                        {{ r.value|capitalize }}
-                    </option>
-                    {% endfor %}
+                {% set selected_role_id = form.get('role_id', default_role_id) %}
+                <select name="role_id" class="form-select">
+                    <optgroup label="System roles">
+                        {% for r in assignable_roles if r.is_system %}
+                        <option value="{{ r.id }}" {% if selected_role_id and selected_role_id|int == r.id %}selected{% endif %}>
+                            {{ r.display_name }}
+                        </option>
+                        {% endfor %}
+                    </optgroup>
+                    {% set custom = assignable_roles|rejectattr('is_system')|list %}
+                    {% if custom %}
+                    <optgroup label="Custom roles">
+                        {% for r in custom %}
+                        <option value="{{ r.id }}" {% if selected_role_id and selected_role_id|int == r.id %}selected{% endif %}
+                                {% if not r.is_active %}disabled{% endif %}>
+                            {{ r.display_name }}{{ ' (inactive)' if not r.is_active else '' }}
+                        </option>
+                        {% endfor %}
+                    </optgroup>
+                    {% endif %}
                 </select>
                 <div class="form-text" style="font-size:10px">
-                    Admin = full access · DBA = monitoring + kill · Read-only = view + checks · Viewer = dashboard only
+                    Admin = full access · DBA = monitoring + kill · Read-only = view + checks · Viewer = dashboard only.
+                    Custom roles grant exactly their own configured permissions — see Administration → RBAC.
                 </div>
             </div>
             <div class="col-md-6">

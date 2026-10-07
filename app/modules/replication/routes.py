@@ -9,9 +9,9 @@ of this pattern.
 
 import logging
 
-from flask_login import login_required
 from flask import Blueprint, current_app, jsonify, render_template, request
 
+from app.auth import permission_required
 from app.models.project import Project
 from app.models.server import Server
 from app.modules.replication.checks import check_replication
@@ -24,7 +24,7 @@ replication_bp = Blueprint(
 
 
 @replication_bp.route("/")
-@login_required
+@permission_required("replication.view")
 def index():
     """Instant-loading list of active servers, grouped by project. No connections made here."""
     project_id_filter = request.args.get("project_id", type=int)
@@ -45,7 +45,7 @@ def index():
 
 
 @replication_bp.route("/check/<int:server_id>")
-@login_required
+@permission_required("replication.view")
 def check_server(server_id: int):
     """Run a live replication check against exactly one server, return an HTML fragment."""
     server = Server.query.get_or_404(server_id)

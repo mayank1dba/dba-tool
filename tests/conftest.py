@@ -25,6 +25,18 @@ def app():
 
     with flask_app.app_context():
         _db.create_all()
+        # RBAC V2 (Phase 2+): seed the Role/Permission/RolePermission
+        # catalog here, once per test, so permission_required()-gated
+        # routes (Phase 3A's pilot modules) behave as they would in any
+        # real deployment — where an operator has already run
+        # `init_rbac_v2.py` once. Without this, permission_required()'s
+        # deliberate fail-closed-on-unknown-permission-key behavior
+        # (app/auth.py) would deny every request, including ADMIN's, in
+        # every test touching a migrated route — not a reflection of
+        # real app behavior, just an artifact of the catalog being
+        # empty. Cheap and fully idempotent (app/rbac_v2_seed.py).
+        from app.rbac_v2_seed import seed_rbac_v2
+        seed_rbac_v2(flask_app)
         yield flask_app
         _db.drop_all()
 

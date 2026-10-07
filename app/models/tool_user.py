@@ -94,6 +94,15 @@ class ToolUser(UserMixin, db.Model):
     reset_request_count       = db.Column(db.Integer, nullable=False, default=0)
     reset_request_window_start = db.Column(db.DateTime, nullable=True)
 
+    # --- RBAC V2 (foundation only — see app/models/rbac.py) ---------------
+    # Nullable and unenforced by any route yet: every existing decorator
+    # (role_required/min_role_required, app/auth.py) still reads the
+    # `role` enum above, completely unchanged. Named `rbac_role` rather
+    # than `role` specifically so it can never be confused with, or
+    # silently shadow, the existing column at any call site.
+    role_id = db.Column(db.Integer, db.ForeignKey("roles.id"), nullable=True, index=True)
+    rbac_role = db.relationship("Role", foreign_keys=[role_id])
+
     def set_password(self, password: str) -> None:
         self.password_hash = generate_password_hash(password)
 
@@ -110,7 +119,60 @@ class ToolUser(UserMixin, db.Model):
 
     @property
     def role_label(self) -> str:
+        """
+        RBAC V2 Phase 6: for a user assigned a CUSTOM role (role_id set,
+        rbac_role.is_system False), shows that role's own display_name
+        ("Intern", "L1 DBA", ...) instead of the inert legacy enum
+        placeholder (always ToolRole.VIEWER for a custom-role user — see
+        app/modules/admin/routes.py::_legacy_role_for()) which would
+        otherwise misleadingly read "Viewer" everywhere this label is
+        shown (topbar, onboarding email, etc.).
+
+        Deliberately UNCHANGED for every system-role user (admin/dba/
+        readonly/viewer), even when role_id is set: falls through to the
+        exact same `self.role.value.capitalize()` as before RBAC V2
+        existed, so no existing surface (e.g. the account-setup email's
+        role text) changes wording for any pre-existing account type.
+        """
+        if self.rbac_role is not None and not self.rbac_role.is_system:
+            return self.rbac_role.display_name
         return self.role.value.capitalize()
+
+    def has_permission(self, permission_key: str) -> bool:
+        """
+        RBAC V2 (foundation only, see app/models/rbac.py) — not called by
+        any route yet; every current route still enforces via
+        has_role()/has_min_role() above, completely unchanged.
+
+        Never caches anything from the Flask session: always re-reads
+        self.rbac_role (and, through it, its permissions) fresh from the
+        DB-backed relationship on every call, so a permission change
+        takes effect on this user's very next request with no re-login
+        required — the same freshness property the existing role system
+        already has (see app/auth.py's user_loader, unchanged).
+        """
+        if not self.is_active:
+            return False
+        role = self.rbac_role
+        if role is None:
+            # Compatibility fallback for an account not yet backfilled to
+            # role_id (e.g. created after the one-time backfill script
+            # ran, before a later phase sets role_id directly on
+            # creation). Resolves the equivalent SYSTEM role from the
+            # legacy `role` enum at call time instead of failing closed
+            # outright. This can only ever grant exactly what the
+            # account's own existing legacy role already implies via
+            # role_required()/min_role_required() elsewhere — never
+            # more — so it carries no privilege-escalation risk: it
+            # exists purely so an unbackfilled account doesn't end up
+            # with a DIFFERENT (and in particular never a GREATER)
+            # permission set than a backfilled account with the same
+            # legacy role would have.
+            from app.models.rbac import Role
+            role = Role.query.filter_by(key=self.role.value, is_system=True).first()
+        if role is None:
+            return False
+        return role.has_permission(permission_key)
 
     def __repr__(self) -> str:
         return f"<ToolUser {self.username} ({self.role.value})>"

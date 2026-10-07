@@ -9,9 +9,9 @@ to the checks module's DEFAULT_RUNNING_THRESHOLD_SECONDS.
 
 import logging
 
-from flask_login import login_required
 from flask import Blueprint, current_app, jsonify, render_template, request
 
+from app.auth import permission_required
 from app.models.project import Project
 from app.models.server import Server
 from app.modules.slow_queries.checks import (
@@ -27,7 +27,7 @@ slow_queries_bp = Blueprint(
 
 
 @slow_queries_bp.route("/")
-@login_required
+@permission_required("slow_queries.view")
 def index():
     project_id_filter = request.args.get("project_id", type=int)
 
@@ -47,7 +47,7 @@ def index():
 
 
 @slow_queries_bp.route("/check/<int:server_id>")
-@login_required
+@permission_required("slow_queries.view")
 def check_server(server_id: int):
     server = Server.query.get_or_404(server_id)
 

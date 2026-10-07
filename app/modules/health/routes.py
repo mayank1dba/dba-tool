@@ -15,9 +15,9 @@ or waits on any other server.
 
 import logging
 
-from flask_login import login_required
 from flask import Blueprint, current_app, jsonify, render_template, request
 
+from app.auth import permission_required
 from app.models.project import Project
 from app.models.server import Server
 from app.modules.health.checks import run_health_check
@@ -28,7 +28,7 @@ health_bp = Blueprint("health", __name__, template_folder="../../templates/healt
 
 
 @health_bp.route("/")
-@login_required
+@permission_required("health.view")
 def index():
     """Instant-loading list of active servers, grouped by project. No DB connections made here."""
     project_id_filter = request.args.get("project_id", type=int)
@@ -49,7 +49,7 @@ def index():
 
 
 @health_bp.route("/check/<int:server_id>")
-@login_required
+@permission_required("health.view")
 def check_server(server_id: int):
     """
     Run a live health check against exactly one server and return an HTML
@@ -86,7 +86,7 @@ def check_server(server_id: int):
 
 
 @health_bp.route("/connections/<int:server_id>")
-@login_required
+@permission_required("health.view")
 def connections_page(server_id: int):
     """Full-page connection breakdown for one server."""
     server = Server.query.get_or_404(server_id)
@@ -94,7 +94,7 @@ def connections_page(server_id: int):
 
 
 @health_bp.route("/api/connections/<int:server_id>")
-@login_required
+@permission_required("health.view")
 def connections_api(server_id: int):
     """JSON: where this server's connections come from."""
     server = Server.query.get_or_404(server_id)
@@ -106,7 +106,7 @@ def connections_api(server_id: int):
 
 
 @health_bp.route("/check-multiple", methods=["POST"])
-@login_required
+@permission_required("health.view")
 def check_multiple():
     """JSON: run health checks on multiple servers at once."""
     data = request.get_json() or {}
@@ -127,7 +127,7 @@ def check_multiple():
 
 
 @health_bp.route("/incident")
-@login_required
+@permission_required("health.view")
 def incident_view():
     """Full incident comparison page for selected servers."""
     server_ids_raw = request.args.get("servers", "")
@@ -140,7 +140,7 @@ def incident_view():
 
 
 @health_bp.route("/api/incident/<int:server_id>")
-@login_required
+@permission_required("health.view")
 def incident_server_api(server_id: int):
     """Full incident data for one server — all metrics combined."""
     server = Server.query.get_or_404(server_id)

@@ -1,21 +1,27 @@
 """Query Monitor routes — check, explain, kill, bulk preview/kill.
 
-RBAC note: explain/kill/bulk-kill require ToolRole.DBA via the existing
-min_role_required decorator (app/auth.py), which — same as everywhere
-else it's used in this app — redirects (302) an unauthorized request to
-"/" rather than returning a JSON 403. That's consistent with today's
-app-wide RBAC decorator and is not changed here. TODO: these are JSON
-API endpoints, not pages, so a future change to make RBAC API-aware
-(return a JSON 403 for /api/* routes instead of an HTML redirect) would
-be a better fit here — out of scope for this change set, which only
-adds authorization to previously-ungated routes.
+RBAC V2 (Phase 3A) pilot module: every route below is gated by
+permission_required() (app/auth.py) instead of the legacy
+login_required/min_role_required decorators — this is one of the two
+Phase 3A pilot modules, chosen because it already had a clean view/
+explain/kill separation to map onto permission keys:
+
+  query_monitor.view     — index, check_server, bulk_preview
+  query_monitor.explain  — explain_query
+  query_monitor.kill     — kill_query, bulk_kill
+
+Per the RBAC V2 Phase 1 compatibility matrix, this is a same-net-effect
+migration for all four legacy roles (viewer/readonly/dba/admin) — see
+the Phase 3A report. The one real behavior change: a denied /api/*
+request now gets a 403 JSON body instead of a 302 HTML redirect (see
+permission_required()'s own docstring) — previously documented right
+here as a known, separately-tracked gap; this pilot is where it starts
+closing.
 """
 
 import logging
 
-from flask_login import login_required
-from app.auth import min_role_required
-from app.models.tool_user import ToolRole
+from app.auth import permission_required
 from flask import Blueprint, current_app, jsonify, render_template, request
 
 from app.models.project import Project
@@ -34,7 +40,7 @@ query_monitor_bp = Blueprint(
 
 
 @query_monitor_bp.route("/")
-@login_required
+@permission_required("query_monitor.view")
 def index():
     project_id_filter = request.args.get("project_id", type=int)
     query = Server.query.filter_by(is_active=True)
@@ -52,7 +58,7 @@ def index():
 
 
 @query_monitor_bp.route("/api/check/<int:server_id>", methods=["POST"])
-@login_required
+@permission_required("query_monitor.view")
 def check_server(server_id: int):
     server = Server.query.get_or_404(server_id)
     data = request.get_json() or {}
@@ -79,7 +85,7 @@ def check_server(server_id: int):
 
 
 @query_monitor_bp.route("/api/explain", methods=["POST"])
-@min_role_required(ToolRole.DBA)
+@permission_required("query_monitor.explain")
 def explain_query():
     data = request.get_json() or {}
     server_id    = data.get("server_id")
@@ -107,7 +113,7 @@ def explain_query():
 
 
 @query_monitor_bp.route("/api/kill", methods=["POST"])
-@min_role_required(ToolRole.DBA)
+@permission_required("query_monitor.kill")
 def kill_query():
     data      = request.get_json() or {}
     server_id = data.get("server_id")
@@ -131,7 +137,7 @@ def kill_query():
 
 
 @query_monitor_bp.route("/api/bulk-preview", methods=["POST"])
-@login_required
+@permission_required("query_monitor.view")
 def bulk_preview():
     data      = request.get_json() or {}
     server_id = data.get("server_id")
@@ -155,7 +161,7 @@ def bulk_preview():
 
 
 @query_monitor_bp.route("/api/bulk-kill", methods=["POST"])
-@min_role_required(ToolRole.DBA)
+@permission_required("query_monitor.kill")
 def bulk_kill():
     data       = request.get_json() or {}
     server_id  = data.get("server_id")

@@ -1,65 +1,600 @@
 {% extends "base.html" %}
-{% block title %}Permission Matrix — DBA Ops Tool{% endblock %}
+{% block title %}Roles & Permissions — DBA Ops Tool{% endblock %}
 {% block content %}
-<div class="mb-3">
-    <div class="dba-page-title">Permission Matrix</div>
-    <div class="dba-page-sub">What each role can do. Roles are fixed — contact an Admin to change your role.</div>
-</div>
 
-{% set modules = [
-    ("Dashboard",            "ti-layout-dashboard", [1,1,1,1]),
-    ("Projects — view",      "ti-folder",           [1,1,1,0]),
-    ("Projects — edit/delete","ti-folder",          [1,1,0,0]),
-    ("Servers — view",       "ti-server",           [1,1,1,0]),
-    ("Servers — edit/delete","ti-server",           [1,1,0,0]),
-    ("Health checks",        "ti-heartbeat",        [1,1,1,0]),
-    ("Connections drilldown","ti-plug-connected",   [1,1,1,0]),
-    ("Replication checks",   "ti-git-branch",       [1,1,1,0]),
-    ("Storage scans",        "ti-database-export",  [1,1,1,0]),
-    ("Slow queries",         "ti-clock-exclamation",[1,1,1,0]),
-    ("Log analyzer",         "ti-file-search",      [1,1,0,0]),
-    ("Runtime queries — view","ti-activity",        [1,1,0,0]),
-    ("Kill queries",         "ti-player-stop",      [1,1,0,0]),
-    ("Users & privileges",   "ti-users",            [1,1,0,0]),
-    ("RBAC management",      "ti-shield-lock",      [1,0,0,0]),
-    ("Settings",             "ti-settings",         [1,0,0,0]),
-] %}
+<style>
+  .rbac-role-tab { border: 1px solid var(--dba-border); background: transparent; }
+  .rbac-role-tab.active { border-color: var(--dba-blue); box-shadow: 0 0 0 1px var(--dba-blue) inset; }
+  .rbac-perm-row:hover { background: var(--dba-hover, rgba(0,0,0,.02)); border-radius: 4px; }
+  .rbac-role-tab .rbac-tab-tag { font-size: 8px; padding: 1px 4px; border-radius: 3px; margin-left: 4px; }
+</style>
 
-<div class="dba-metric-card" style="padding:0;overflow:hidden;max-width:700px">
-    <div class="table-responsive">
-        <table class="table align-middle mb-0" style="font-size:12px">
-            <thead>
-                <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
-                    <th style="padding-left:16px;min-width:200px">Module / action</th>
-                    <th class="text-center" style="min-width:80px"><span class="dba-badge-r">Admin</span></th>
-                    <th class="text-center" style="min-width:80px"><span class="dba-badge-b">DBA</span></th>
-                    <th class="text-center" style="min-width:80px"><span class="dba-badge-g">Read-only</span></th>
-                    <th class="text-center" style="min-width:80px"><span class="dba-badge-a">Viewer</span></th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for label, icon, perms in modules %}
-                <tr style="border-bottom:1px solid var(--dba-border)">
-                    <td style="padding-left:16px;color:var(--dba-text-2)">
-                        <i class="ti {{ icon }}" style="font-size:12px;color:var(--dba-text-4);margin-right:6px" aria-hidden="true"></i>{{ label }}
-                    </td>
-                    {% for allowed in perms %}
-                    <td class="text-center">
-                        {% if allowed %}
-                        <i class="ti ti-check" style="font-size:14px;color:var(--dba-green)" aria-hidden="true"></i>
-                        {% else %}
-                        <span style="color:var(--dba-text-4);font-size:12px">—</span>
-                        {% endif %}
-                    </td>
-                    {% endfor %}
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <div class="dba-page-title">Roles &amp; Permissions</div>
+        <div class="dba-page-sub">Inspect and adjust what each role can do. Changes apply to everyone with that role on their next request — no re-login needed.</div>
+    </div>
+    <div class="d-flex gap-2">
+        {% if can_manage_rbac %}
+        <button type="button" class="btn btn-primary btn-sm" onclick="rbacOpenCreateModal()">
+            <i class="ti ti-plus" aria-hidden="true"></i> Create role
+        </button>
+        {% endif %}
+        <a href="{{ url_for('admin.list_users') }}" class="dba-smore">← Back to users</a>
     </div>
 </div>
 
-<div class="mt-3">
-    <a href="{{ url_for('admin.list_users') }}" class="dba-smore">← Back to users</a>
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for cat, msg in messages %}
+<div class="alert alert-{{ cat }} alert-dismissible fade show mb-3" role="alert">
+    {{ msg }}<button type="button" class="btn-close" data-bs-dismiss="alert"></button>
 </div>
+{% endfor %}
+{% endwith %}
+
+<div id="rbac-toast" class="alert alert-dismissible fade show mb-3" role="alert" style="display:none"></div>
+
+<div class="dba-metric-card mb-3" style="padding:12px 16px">
+    <div class="d-flex flex-wrap gap-2" id="role-tabs"></div>
+</div>
+
+<div class="dba-metric-card mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2" style="padding:12px 16px" id="role-meta-panel">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span id="role-meta-badge-system" class="dba-badge-b" style="display:none">System</span>
+        <span id="role-meta-badge-custom" class="dba-badge-a" style="display:none">Custom</span>
+        <span id="role-meta-badge-inactive" class="badge" style="display:none;background:var(--dba-text-4);color:#fff">Inactive</span>
+        <span id="role-meta-name" style="font-weight:600;font-size:13px;color:var(--dba-text-1)"></span>
+        <span id="role-meta-desc" style="font-size:11px;color:var(--dba-text-4)"></span>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span id="role-meta-users" style="font-size:11px;color:var(--dba-text-3)"></span>
+        <div id="role-meta-actions" class="d-flex gap-1"></div>
+    </div>
+</div>
+
+<div class="dba-metric-card" style="padding:16px">
+
+    <div id="admin-locked-banner" class="alert alert-secondary d-flex align-items-center gap-2 mb-3" style="display:none">
+        <i class="ti ti-lock" aria-hidden="true"></i>
+        <div>
+            <strong>System Administrator always has full access.</strong>
+            Admin's permissions are implicit, not stored as individual grants, and cannot be edited here.
+        </div>
+    </div>
+
+    <div id="inactive-role-banner" class="alert alert-warning d-flex align-items-center gap-2 mb-3" style="display:none">
+        <i class="ti ti-alert-triangle" aria-hidden="true"></i>
+        <div>
+            <strong>This role is inactive.</strong>
+            Users assigned to it currently have no application permissions at all, regardless of what's checked below.
+        </div>
+    </div>
+
+    <div id="editable-controls" class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <div class="dba-topbar-search" style="width:220px">
+            <i class="ti ti-search" aria-hidden="true"></i>
+            <input id="perm-search" type="text" placeholder="Search permissions…" oninput="rbacFilter()"
+                   style="border:none;background:transparent;outline:none;flex:1;font-size:12px;color:var(--dba-text-1)">
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="rbac-select-all-btn" onclick="rbacSetAll(true)">Select all</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="rbac-clear-all-btn" onclick="rbacSetAll(false)">Clear all</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="rbacExpandAll(true)">Expand all</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="rbacExpandAll(false)">Collapse all</button>
+        <div class="ms-auto d-flex align-items-center gap-2">
+            <span id="perm-count" style="font-size:12px;color:var(--dba-text-3)"></span>
+            <button type="button" class="btn btn-primary btn-sm" id="rbac-save-btn" onclick="rbacSave()">
+                <i class="ti ti-device-floppy" aria-hidden="true"></i> Save changes
+            </button>
+        </div>
+    </div>
+
+    <div id="permission-groups">
+        {% for group in permission_groups %}
+        <div class="rbac-group mb-1" data-module="{{ group.module }}">
+            <div class="rbac-group-header d-flex align-items-center gap-2"
+                 style="cursor:pointer;padding:8px 4px;border-bottom:1px solid var(--dba-border)"
+                 onclick="rbacToggleGroup(this)">
+                <i class="ti ti-chevron-down rbac-group-chevron" aria-hidden="true" style="font-size:12px;transition:transform .15s"></i>
+                <i class="{{ group.icon }}" aria-hidden="true" style="font-size:13px;color:var(--dba-text-4)"></i>
+                <span style="font-weight:600;font-size:12px;color:var(--dba-text-1)">{{ group.label }}</span>
+                <span class="rbac-group-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+            </div>
+            <div class="rbac-group-body" style="padding:8px 4px 12px 30px">
+                {% for perm in group.permissions %}
+                <label class="rbac-perm-row d-flex align-items-center gap-2"
+                       data-key="{{ perm.key }}"
+                       data-search="{{ (group.label ~ ' ' ~ perm.action_label)|lower }}"
+                       style="padding:4px 0;cursor:pointer">
+                    <input type="checkbox" class="form-check-input rbac-perm-checkbox" value="{{ perm.key }}"
+                           onchange="rbacOnCheckboxChange(this)" title="{{ perm.description or '' }}">
+                    <span style="font-size:12px;color:var(--dba-text-2)">{{ perm.action_label }}</span>
+                    {% if perm.risk_level in ('HIGH', 'CRITICAL') %}
+                    <span class="{{ 'dba-badge-r' if perm.risk_level == 'CRITICAL' else 'dba-badge-a' }}" style="font-size:9px">{{ perm.risk_level }}</span>
+                    {% endif %}
+                </label>
+                {% endfor %}
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Create / Edit Role modal -->
+<div class="modal fade" id="role-form-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="role-form-modal-title">Create role</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div id="role-form-error" class="alert alert-danger" style="display:none"></div>
+        <div class="mb-3">
+          <label class="form-label">Display name *</label>
+          <input type="text" id="role-form-display-name" class="form-control" maxlength="100" placeholder="e.g. L1 DBA">
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Description</label>
+          <textarea id="role-form-description" class="form-control" rows="2" maxlength="1000" placeholder="Optional"></textarea>
+        </div>
+        <div class="mb-3" id="role-form-copy-from-wrap">
+          <label class="form-label">Copy permissions from (optional)</label>
+          <select id="role-form-copy-from" class="form-select">
+            <option value="">— Start with no permissions —</option>
+            {% for c in copy_from_candidates %}
+            <option value="{{ c.id }}">{{ c.display_name }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text" style="font-size:10px">Admin cannot be used as a template — its access is implicit, not a real permission list.</div>
+        </div>
+        <div class="form-check">
+          <input type="checkbox" class="form-check-input" id="role-form-active" checked>
+          <label class="form-check-label" for="role-form-active">Active</label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-link btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm" id="role-form-save-btn" onclick="rbacSubmitRoleForm()">Create role</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const RBAC_ROLES = {{ roles_payload|tojson }};
+const RBAC_TOTAL_PERMISSIONS = {{ total_permission_count }};
+const RBAC_CSRF_TOKEN = {{ csrf_token()|tojson }};
+// Server-derived: does the LOGGED-IN viewer hold rbac.manage? This (never
+// the selected role's own is_system/is_admin fields) is what gates every
+// mutation control below — see app/modules/admin/routes.py::roles()'s
+// docstring. Hiding these controls is UX only; the mutation endpoints
+// independently re-check rbac.manage server-side regardless of this flag.
+const RBAC_CAN_MANAGE = {{ can_manage_rbac|tojson }};
+
+// Mutable per-role working set of granted permission keys, seeded from
+// the server. Switching role tabs keeps any in-memory (unsaved) edits
+// for the roles already visited this page load; Save only ever persists
+// the currently-selected role's set.
+const rbacGrants = {};
+RBAC_ROLES.forEach(r => { rbacGrants[r.id] = new Set(r.granted); });
+
+let rbacCurrentRoleId = RBAC_ROLES.length ? RBAC_ROLES[0].id : null;
+let rbacRoleFormMode = 'create'; // 'create' | 'edit'
+let rbacRoleFormEditingId = null;
+let rbacRoleModal = null;
+
+function rbacRoleById(id) {
+    return RBAC_ROLES.find(r => r.id === id);
+}
+
+// Confirmed root cause of a reported banner/button visibility defect:
+// admin-locked-banner, inactive-role-banner, editable-controls, and
+// .rbac-perm-row all carry Bootstrap's "d-flex" utility class statically
+// in their HTML — and Bootstrap's display utilities (d-flex, d-none,
+// ...) are all declared `!important` in its stylesheet specifically so
+// they reliably win over component styles. That means a PLAIN inline
+// `el.style.display = 'none'` can NEVER actually hide an element that
+// also has "d-flex": the stylesheet's `!important` rule always beats a
+// non-important inline style, no matter what the JS sets. The element
+// LOOKED correctly controlled when inspecting el.style.display in
+// DevTools (that property genuinely held 'none'), but the browser's
+// actual rendered, computed display stayed 'flex' regardless — a gap
+// between "attribute/property is correct" and "visibility is correct"
+// that a DOM-stub-based test (no real CSS cascade) can't catch either.
+//
+// Fix: toggle Bootstrap's own "d-none" utility class instead of setting
+// inline style. "d-none" is declared AFTER "d-flex" in Bootstrap's own
+// stylesheet, so between two `!important` rules of equal specificity,
+// the later one (d-none) wins when both are present — this is the
+// standard, Bootstrap-documented way to show/hide an element that also
+// uses another "d-*" layout utility.
+function rbacSetVisible(el, visible) {
+    if (typeof el === 'string') el = document.getElementById(el);
+    if (!el) return;
+    el.classList.toggle('d-none', !visible);
+}
+
+function rbacBadgeClass(key) {
+    return {admin: 'dba-badge-r', dba: 'dba-badge-b', readonly: 'dba-badge-g', viewer: 'dba-badge-a'}[key] || 'dba-badge-b';
+}
+
+function rbacRenderTabs() {
+    const container = document.getElementById('role-tabs');
+    container.innerHTML = '';
+    RBAC_ROLES.forEach(role => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm rbac-role-tab' + (role.id === rbacCurrentRoleId ? ' active' : '');
+        btn.dataset.roleId = role.id;
+        btn.onclick = () => rbacSelectRole(role.id);
+
+        const badge = document.createElement('span');
+        badge.className = role.is_system ? rbacBadgeClass(role.key) : 'dba-badge-b';
+        badge.textContent = role.display_name;
+        btn.appendChild(badge);
+
+        if (!role.is_system) {
+            const tag = document.createElement('span');
+            tag.className = 'rbac-tab-tag dba-badge-a';
+            tag.textContent = 'Custom';
+            btn.appendChild(tag);
+        }
+        if (!role.is_active) {
+            const tag = document.createElement('span');
+            tag.className = 'rbac-tab-tag badge';
+            tag.style.background = 'var(--dba-text-4)';
+            tag.style.color = '#fff';
+            tag.textContent = 'Inactive';
+            btn.appendChild(tag);
+        }
+        container.appendChild(btn);
+    });
+}
+
+function rbacRenderMetaPanel(role) {
+    if (!role) return;
+
+    document.getElementById('role-meta-badge-system').style.display = role.is_system ? '' : 'none';
+    document.getElementById('role-meta-badge-custom').style.display = role.is_system ? 'none' : '';
+    document.getElementById('role-meta-badge-inactive').style.display = role.is_active ? 'none' : '';
+    document.getElementById('role-meta-name').textContent = role.display_name;
+    document.getElementById('role-meta-desc').textContent = role.description || '';
+    const n = role.assigned_user_count || 0;
+    document.getElementById('role-meta-users').textContent =
+        `${n} user${n === 1 ? '' : 's'} assigned`;
+
+    const actions = document.getElementById('role-meta-actions');
+    actions.innerHTML = '';
+
+    // RBAC_CAN_MANAGE (the LOGGED-IN viewer's own rbac.manage grant) is
+    // the gate here — role.is_admin/is_system below only decide WHICH
+    // mutation buttons make sense for the SELECTED role, never whether
+    // this viewer is allowed to use them at all. A rbac.view-only user
+    // must see none of these, for any role.
+    if (!RBAC_CAN_MANAGE) return;
+
+    if (!role.is_admin) {
+        actions.appendChild(rbacActionButton('Duplicate', 'ti-copy', () => rbacOpenDuplicateModal(role.id)));
+    }
+    if (!role.is_system) {
+        actions.appendChild(rbacActionButton('Edit', 'ti-edit', () => rbacOpenEditModal(role.id)));
+        actions.appendChild(rbacActionButton(role.is_active ? 'Deactivate' : 'Activate', 'ti-power',
+            () => rbacToggleRoleActive(role.id)));
+        actions.appendChild(rbacActionButton('Delete', 'ti-trash', () => rbacDeleteRole(role.id), true));
+    }
+}
+
+function rbacActionButton(label, icon, onClick, danger) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm ' + (danger ? 'btn-outline-danger' : 'btn-outline-secondary');
+    btn.innerHTML = `<i class="ti ${icon}" aria-hidden="true"></i> ${label}`;
+    btn.onclick = onClick;
+    return btn;
+}
+
+function rbacSelectRole(roleId) {
+    rbacCurrentRoleId = roleId;
+
+    // Single lookup, single source of truth for this whole render pass —
+    // the banner/lock visibility below and the action button inside
+    // rbacRenderMetaPanel(role) both derive from this SAME object, so
+    // they can never disagree with each other.
+    const role = rbacRoleById(roleId);
+    const isAdmin = !!(role && role.is_admin);
+    const isInactive = !!(role && !role.is_active && !isAdmin);
+
+    // Deliberately set FIRST, before any DOM-rebuilding below: this is
+    // the actual security/status-relevant information on the page, and
+    // must never be left showing a stale (previously-selected role's)
+    // value. Root-cause fix for a reported defect where the inactive
+    // banner and the Deactivate/Activate button disagreed for the same
+    // role — previously this block ran AFTER rbacRenderTabs()/
+    // rbacRenderMetaPanel(), so an exception thrown by either of those
+    // (rebuilding DOM nodes has more surface area to fail) would abort
+    // rbacSelectRole() before these lines ever executed, leaving the
+    // banner stuck showing the PREVIOUS role's state while the button
+    // (already rebuilt moments earlier) correctly showed the new one.
+    rbacSetVisible('admin-locked-banner', isAdmin);
+    rbacSetVisible('inactive-role-banner', isInactive);
+    // The search/expand/collapse controls stay available to a rbac.view-only
+    // viewer (pure inspection, mutate nothing) — only Select all/Clear
+    // all/Save are gated on RBAC_CAN_MANAGE below, and the checkboxes
+    // themselves are made read-only for a viewer who can't persist any
+    // change to them anyway.
+    rbacSetVisible('editable-controls', !isAdmin);
+    rbacSetVisible('rbac-select-all-btn', RBAC_CAN_MANAGE);
+    rbacSetVisible('rbac-clear-all-btn', RBAC_CAN_MANAGE);
+    rbacSetVisible('rbac-save-btn', RBAC_CAN_MANAGE);
+
+    try {
+        rbacRenderTabs();
+        rbacRenderMetaPanel(role);
+    } catch (err) {
+        // Defense in depth: even if tab/button rendering fails for some
+        // unrelated reason, the banner above is already correctly set
+        // and nothing here can un-set it.
+        console.error('rbacSelectRole: tab/meta-panel render failed', err);
+    }
+
+    const granted = rbacGrants[roleId] || new Set();
+    document.querySelectorAll('.rbac-perm-checkbox').forEach(cb => {
+        cb.checked = isAdmin ? true : granted.has(cb.value);
+        cb.disabled = isAdmin || !RBAC_CAN_MANAGE;
+    });
+    rbacUpdateCount();
+    rbacUpdateGroupCounts();
+}
+
+function rbacOnCheckboxChange(cb) {
+    const set = rbacGrants[rbacCurrentRoleId];
+    if (!set) return;
+    if (cb.checked) { set.add(cb.value); } else { set.delete(cb.value); }
+    rbacUpdateCount();
+    rbacUpdateGroupCounts();
+}
+
+function rbacUpdateCount() {
+    const role = rbacRoleById(rbacCurrentRoleId);
+    const n = role && role.is_admin ? RBAC_TOTAL_PERMISSIONS : (rbacGrants[rbacCurrentRoleId] || new Set()).size;
+    document.getElementById('perm-count').textContent = `${n} of ${RBAC_TOTAL_PERMISSIONS} permissions enabled`;
+}
+
+function rbacUpdateGroupCounts() {
+    document.querySelectorAll('.rbac-group').forEach(group => {
+        const total = group.querySelectorAll('.rbac-perm-checkbox').length;
+        const checked = group.querySelectorAll('.rbac-perm-checkbox:checked').length;
+        const el = group.querySelector('.rbac-group-count');
+        if (el) el.textContent = `${checked}/${total}`;
+    });
+}
+
+function rbacSetAll(value) {
+    const role = rbacRoleById(rbacCurrentRoleId);
+    if (!role || role.is_admin || !RBAC_CAN_MANAGE) return;
+    document.querySelectorAll('.rbac-perm-checkbox').forEach(cb => {
+        cb.checked = value;
+        rbacOnCheckboxChange(cb);
+    });
+}
+
+function rbacToggleGroup(headerEl) {
+    const group = headerEl.closest('.rbac-group');
+    const body = group.querySelector('.rbac-group-body');
+    const chevron = headerEl.querySelector('.rbac-group-chevron');
+    const collapsed = body.style.display === 'none';
+    body.style.display = collapsed ? '' : 'none';
+    if (chevron) chevron.style.transform = collapsed ? '' : 'rotate(-90deg)';
+}
+
+function rbacExpandAll(expand) {
+    document.querySelectorAll('.rbac-group').forEach(group => {
+        const body = group.querySelector('.rbac-group-body');
+        const chevron = group.querySelector('.rbac-group-chevron');
+        body.style.display = expand ? '' : 'none';
+        if (chevron) chevron.style.transform = expand ? '' : 'rotate(-90deg)';
+    });
+}
+
+function rbacFilter() {
+    const q = document.getElementById('perm-search').value.trim().toLowerCase();
+    document.querySelectorAll('.rbac-group').forEach(group => {
+        let anyVisible = false;
+        group.querySelectorAll('.rbac-perm-row').forEach(row => {
+            const match = !q || row.dataset.search.includes(q);
+            rbacSetVisible(row, match);  // .rbac-perm-row has Bootstrap's d-flex — see rbacSetVisible()
+            if (match) anyVisible = true;
+        });
+        group.style.display = anyVisible ? '' : 'none';
+    });
+}
+
+function rbacToast(message, isError) {
+    const el = document.getElementById('rbac-toast');
+    el.className = `alert alert-dismissible fade show mb-3 alert-${isError ? 'danger' : 'success'}`;
+    el.textContent = message;
+    el.style.display = 'block';
+    setTimeout(() => { el.style.display = 'none'; }, 5000);
+}
+
+function rbacSave() {
+    const role = rbacRoleById(rbacCurrentRoleId);
+    if (!role || role.is_admin || !RBAC_CAN_MANAGE) return;
+    const keys = Array.from(rbacGrants[rbacCurrentRoleId] || []);
+    const btn = document.getElementById('rbac-save-btn');
+    btn.disabled = true;
+    fetch(`/admin/api/roles/${rbacCurrentRoleId}/permissions`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': RBAC_CSRF_TOKEN},
+        body: JSON.stringify({permission_keys: keys}),
+    })
+    .then(r => r.json().then(data => ({status: r.status, data: data})))
+    .then(({status, data}) => {
+        btn.disabled = false;
+        if (status === 200 && data.ok) {
+            role.granted = data.granted;
+            rbacToast(`Saved — ${data.total} of ${RBAC_TOTAL_PERMISSIONS} permissions enabled for ${role.display_name}.`, false);
+        } else {
+            rbacToast(data.message || 'Could not save changes.', true);
+        }
+    })
+    .catch(() => {
+        btn.disabled = false;
+        rbacToast('Request failed.', true);
+    });
+}
+
+// ── Create / Edit / Duplicate / Toggle / Delete role ────────────────────
+
+function rbacShowFormError(message) {
+    const el = document.getElementById('role-form-error');
+    el.textContent = message;
+    el.style.display = 'block';
+}
+
+function rbacOpenCreateModal() {
+    if (!RBAC_CAN_MANAGE) return;
+    rbacRoleFormMode = 'create';
+    rbacRoleFormEditingId = null;
+    document.getElementById('role-form-modal-title').textContent = 'Create role';
+    document.getElementById('role-form-save-btn').textContent = 'Create role';
+    document.getElementById('role-form-display-name').value = '';
+    document.getElementById('role-form-description').value = '';
+    document.getElementById('role-form-copy-from').value = '';
+    document.getElementById('role-form-copy-from-wrap').style.display = '';
+    document.getElementById('role-form-active').checked = true;
+    document.getElementById('role-form-error').style.display = 'none';
+    rbacOpenModal();
+}
+
+function rbacOpenDuplicateModal(roleId) {
+    if (!RBAC_CAN_MANAGE) return;
+    const source = rbacRoleById(roleId);
+    rbacOpenCreateModal();
+    document.getElementById('role-form-modal-title').textContent = `Duplicate "${source.display_name}"`;
+    document.getElementById('role-form-copy-from').value = String(roleId);
+}
+
+function rbacOpenEditModal(roleId) {
+    const role = rbacRoleById(roleId);
+    if (!role || role.is_system || !RBAC_CAN_MANAGE) return;
+    rbacRoleFormMode = 'edit';
+    rbacRoleFormEditingId = roleId;
+    document.getElementById('role-form-modal-title').textContent = `Edit "${role.display_name}"`;
+    document.getElementById('role-form-save-btn').textContent = 'Save changes';
+    document.getElementById('role-form-display-name').value = role.display_name;
+    document.getElementById('role-form-description').value = role.description || '';
+    document.getElementById('role-form-copy-from-wrap').style.display = 'none';
+    document.getElementById('role-form-active').checked = role.is_active;
+    document.getElementById('role-form-error').style.display = 'none';
+    rbacOpenModal();
+}
+
+function rbacOpenModal() {
+    if (!rbacRoleModal) {
+        rbacRoleModal = new bootstrap.Modal(document.getElementById('role-form-modal'));
+    }
+    rbacRoleModal.show();
+}
+
+function rbacSubmitRoleForm() {
+    if (!RBAC_CAN_MANAGE) return;
+    const displayName = document.getElementById('role-form-display-name').value.trim();
+    const description = document.getElementById('role-form-description').value.trim();
+    const isActive = document.getElementById('role-form-active').checked;
+    const btn = document.getElementById('role-form-save-btn');
+    btn.disabled = true;
+
+    let url, payload;
+    if (rbacRoleFormMode === 'create') {
+        const copyFromRaw = document.getElementById('role-form-copy-from').value;
+        url = '/admin/api/roles';
+        payload = {
+            display_name: displayName, description: description, is_active: isActive,
+            copy_from_role_id: copyFromRaw ? parseInt(copyFromRaw, 10) : null,
+        };
+    } else {
+        url = `/admin/api/roles/${rbacRoleFormEditingId}/metadata`;
+        payload = {display_name: displayName, description: description, is_active: isActive};
+    }
+
+    fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': RBAC_CSRF_TOKEN},
+        body: JSON.stringify(payload),
+    })
+    .then(r => r.json().then(data => ({status: r.status, data: data})))
+    .then(({status, data}) => {
+        btn.disabled = false;
+        if (!(data.ok)) {
+            rbacShowFormError(data.message || 'Could not save this role.');
+            return;
+        }
+        if (rbacRoleFormMode === 'create') {
+            const r = data.role;
+            RBAC_ROLES.push(r);
+            rbacGrants[r.id] = new Set(r.granted || []);
+            rbacRoleModal.hide();
+            rbacToast(`Role "${r.display_name}" created.`, false);
+            rbacSelectRole(r.id);
+        } else {
+            const role = rbacRoleById(rbacRoleFormEditingId);
+            Object.assign(role, data.role);
+            rbacRoleModal.hide();
+            rbacToast(`Role "${role.display_name}" updated.`, false);
+            rbacSelectRole(role.id);
+        }
+    })
+    .catch(() => {
+        btn.disabled = false;
+        rbacShowFormError('Request failed.');
+    });
+}
+
+function rbacToggleRoleActive(roleId) {
+    const role = rbacRoleById(roleId);
+    if (!role || role.is_system || !RBAC_CAN_MANAGE) return;
+    fetch(`/admin/api/roles/${roleId}/toggle`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': RBAC_CSRF_TOKEN},
+    })
+    .then(r => r.json().then(data => ({status: r.status, data: data})))
+    .then(({status, data}) => {
+        if (data.ok) {
+            role.is_active = data.is_active;
+            rbacToast(`"${role.display_name}" is now ${data.is_active ? 'active' : 'inactive'}.`, false);
+            rbacSelectRole(roleId);
+        } else {
+            rbacToast(data.message || 'Could not change active status.', true);
+        }
+    })
+    .catch(() => rbacToast('Request failed.', true));
+}
+
+function rbacDeleteRole(roleId) {
+    const role = rbacRoleById(roleId);
+    if (!role || role.is_system || !RBAC_CAN_MANAGE) return;
+    if (!confirm(`Delete role "${role.display_name}"? This cannot be undone.`)) return;
+
+    fetch(`/admin/api/roles/${roleId}/delete`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': RBAC_CSRF_TOKEN},
+    })
+    .then(r => r.json().then(data => ({status: r.status, data: data})))
+    .then(({status, data}) => {
+        if (data.ok) {
+            const idx = RBAC_ROLES.findIndex(r => r.id === roleId);
+            if (idx >= 0) RBAC_ROLES.splice(idx, 1);
+            delete rbacGrants[roleId];
+            rbacToast(`Role "${role.display_name}" deleted.`, false);
+            rbacSelectRole(RBAC_ROLES.length ? RBAC_ROLES[0].id : null);
+        } else {
+            rbacToast(data.message || 'Could not delete this role.', true);
+        }
+    })
+    .catch(() => rbacToast('Request failed.', true));
+}
+
+rbacSelectRole(rbacCurrentRoleId);
+</script>
 {% endblock %}

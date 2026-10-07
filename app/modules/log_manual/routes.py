@@ -31,8 +31,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, render_template, request, Response
-from flask_login import current_user, login_required
+from flask_login import current_user
 
+from app.auth import permission_required
 from app.models.server import Server
 from app.modules.log_analyzer.path_safety import (
     PathValidationError, resolve_within_root, validate_date_component,
@@ -98,14 +99,14 @@ def _update_job(job_id: str, **fields) -> dict:
 
 # ── UI ────────────────────────────────────────────────────────────────────
 @log_manual_bp.route("/")
-@login_required
+@permission_required("log_manual.view")
 def index():
     return render_template("log_manual/index.html")
 
 
 # ── list all servers from inventory DB ───────────────────────────────────
 @log_manual_bp.route("/api/servers")
-@login_required
+@permission_required("log_manual.view")
 def list_servers():
     servers = Server.query.filter_by(is_active=True).order_by(
         Server.db_type, Server.name
@@ -128,7 +129,7 @@ def list_servers():
 
 # ── scan log directory for files ─────────────────────────────────────────
 @log_manual_bp.route("/api/scan/<int:server_id>")
-@login_required
+@permission_required("log_manual.view")
 def scan_files(server_id: int):
     server  = Server.query.get_or_404(server_id)
     log_dir = _log_root() / server.name
@@ -178,7 +179,7 @@ def scan_files(server_id: int):
 
 # ── start diagnosis ───────────────────────────────────────────────────────
 @log_manual_bp.route("/api/diagnose", methods=["POST"])
-@login_required
+@permission_required("log_manual.view")
 def start_diagnose():
     data         = request.get_json() or {}
     server_id    = data.get("server_id")
@@ -248,7 +249,7 @@ def start_diagnose():
 
 # ── poll status ───────────────────────────────────────────────────────────
 @log_manual_bp.route("/api/status/<job_id>")
-@login_required
+@permission_required("log_manual.view")
 def job_status(job_id: str):
     job = _load_job(job_id)
     if not job:
@@ -262,7 +263,7 @@ def job_status(job_id: str):
 # the current user and capped at 48h old as a sanity bound — an
 # unacknowledged toast otherwise persists indefinitely until dismissed.
 @log_manual_bp.route("/api/jobs/recent")
-@login_required
+@permission_required("log_manual.view")
 def get_recent_jobs():
     jobs_dir = _jobs_dir()
     cutoff = datetime.utcnow() - timedelta(hours=48)
@@ -291,7 +292,7 @@ def get_recent_jobs():
 
 
 @log_manual_bp.route("/api/jobs/<job_id>/ack", methods=["POST"])
-@login_required
+@permission_required("log_manual.view")
 def ack_job(job_id: str):
     job = _load_job(job_id)
     if not job:
@@ -304,7 +305,7 @@ def ack_job(job_id: str):
 
 # ── get results ───────────────────────────────────────────────────────────
 @log_manual_bp.route("/api/results/<job_id>")
-@login_required
+@permission_required("log_manual.view")
 def get_results(job_id: str):
     job = _load_job(job_id)
     if not job:
@@ -317,7 +318,7 @@ def get_results(job_id: str):
 
 # ── get latest results for a server (no job_id needed) ──────────────────
 @log_manual_bp.route("/api/latest/<int:server_id>/<string:filename>")
-@login_required
+@permission_required("log_manual.view")
 def get_latest_results(server_id: int, filename: str):
     """Get most recent diagnosis results for a server+file combo.
 
@@ -368,7 +369,7 @@ def get_latest_results(server_id: int, filename: str):
 
 # ── recent diagnostic history for a server ───────────────────────────────
 @log_manual_bp.route("/api/history/<int:server_id>")
-@login_required
+@permission_required("log_manual.view")
 def get_history(server_id: int):
     """
     Every diagnosis run for this server in the last HISTORY_DAYS, newest
@@ -422,7 +423,7 @@ _SORT_FIELDS = {
 
 
 @log_manual_bp.route("/api/individual/<job_id>")
-@login_required
+@permission_required("log_manual.view")
 def get_individual(job_id: str):
     job = _load_job(job_id)
     if not job:
@@ -477,7 +478,7 @@ def get_individual(job_id: str):
 
 # ── export CSV ────────────────────────────────────────────────────────────
 @log_manual_bp.route("/api/export/<job_id>")
-@login_required
+@permission_required("log_manual.view")
 def export_csv(job_id: str):
     import csv, io
     job = _load_job(job_id)

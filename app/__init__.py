@@ -23,16 +23,44 @@ def create_app(config_name: str | None = None) -> Flask:
     # Extensions
     db.init_app(app)
 
+    # RBAC V2 foundation models (Role/Permission/RolePermission) — imported
+    # here, explicitly and eagerly, purely so they're registered on
+    # SQLAlchemy's metadata before any db.create_all() runs (app startup,
+    # tests, or init_rbac_v2.py). Not used for any route authorization yet
+    # — see app/models/rbac.py's module docstring.
+    from app.models import rbac  # noqa: F401
+
     # Auth (Flask-Login)
-    from app.auth import init_auth, auth_bp
+    from app.auth import generate_csrf_token, init_auth, auth_bp
     init_auth(app)
     app.register_blueprint(auth_bp)
+
+    # RBAC V2 Phase 5: exposes the minimal session-bound CSRF token (see
+    # app/auth.py's module-level docstring on it) to templates as
+    # csrf_token() — used today only by admin/roles.html's permission-
+    # matrix save action.
+    app.jinja_env.globals["csrf_token"] = generate_csrf_token
 
     # Blueprints
     _register_blueprints(app)
 
     # Error handlers
     _register_error_handlers(app)
+
+    @app.context_processor
+    def inject_nav_sections():
+        """
+        RBAC V2 Phase 4 — makes `nav_sections` available to every template
+        (base.html's sidebar) without every view function passing it in
+        explicitly. Computed fresh from current_user on every request —
+        never cached — so a permission/role change is reflected on the
+        user's very next page load with no re-login needed. See
+        app/navigation.py for the full design rationale; this is a
+        presentation convenience only, never a security boundary.
+        """
+        from flask_login import current_user
+        from app.navigation import visible_nav_sections
+        return {"nav_sections": visible_nav_sections(current_user)}
 
     @app.shell_context_processor
     def make_shell_context():

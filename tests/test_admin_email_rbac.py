@@ -28,15 +28,25 @@ def test_non_admin_roles_cannot_list_users(app, db, role):
     assert resp.status_code == 302
 
 
-@pytest.mark.parametrize("route,method", [
-    ("/admin/users/new", "GET"),
-    ("/admin/test-email", "POST"),
-])
 @pytest.mark.parametrize("role", [ToolRole.VIEWER, ToolRole.READONLY])
-def test_non_admin_roles_cannot_reach_admin_email_routes(app, db, fake_smtp, role, route, method):
-    client = _login_role(app, db, role, f"u_{role.value}_{route.replace('/', '_')}")
-    resp = client.open(route, method=method, json={"to": "x@example.com"} if method == "POST" else None)
+def test_non_admin_roles_cannot_reach_admin_users_new(app, db, fake_smtp, role):
+    client = _login_role(app, db, role, f"u_{role.value}_users_new")
+    resp = client.get("/admin/users/new")
     assert resp.status_code == 302
+
+
+@pytest.mark.parametrize("role", [ToolRole.VIEWER, ToolRole.READONLY])
+def test_non_admin_roles_cannot_reach_admin_test_email(app, db, fake_smtp, role):
+    # RBAC V2 Phase 3C: /admin/test-email now uses
+    # permission_required("settings.manage") (migrated from the legacy
+    # role_required(ADMIN) because it's functionally equivalent to
+    # Settings' own test-send action). A JSON-bodied POST denial takes
+    # the 403 JSON shape per app/auth.py::_wants_json_response(), not the
+    # legacy 302 redirect.
+    client = _login_role(app, db, role, f"u_{role.value}_test_email")
+    resp = client.post("/admin/test-email", json={"to": "x@example.com"})
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── 46. DBA behavior matches existing intended RBAC (no user-mgmt access) ──
@@ -45,7 +55,9 @@ def test_dba_cannot_manage_users_or_test_email(app, db, fake_smtp):
     client = _login_role(app, db, ToolRole.DBA, "dba_user")
     assert client.get("/admin/users").status_code == 302
     assert client.get("/admin/users/new").status_code == 302
-    assert client.post("/admin/test-email", json={"to": "x@example.com"}).status_code == 302
+    resp = client.post("/admin/test-email", json={"to": "x@example.com"})
+    assert resp.status_code == 403
+    assert resp.get_json()["ok"] is False
 
 
 # ── 47. ADMIN user-management capability preserved ────────────────────────

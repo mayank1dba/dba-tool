@@ -6,8 +6,17 @@ test_email_service.py — no real network connection is ever attempted.
 
 import pytest
 
+from app.models.rbac import Role
 from app.models.tool_user import ToolRole, ToolUser
 from tests.test_email_service import _FakeSMTP, _configure_mail, fake_smtp  # noqa: F401
+
+
+def _role_id(app, key):
+    """RBAC V2 Phase 6: admin/users/new now takes role_id, not the legacy
+    'role' enum value — see app/modules/admin/routes.py's
+    _resolve_assignable_role()."""
+    with app.app_context():
+        return Role.query.filter_by(key=key, is_system=True).first().id
 
 
 def _login_admin(app, db):
@@ -37,7 +46,7 @@ def test_admin_creates_user_with_password_stores_email(app, db, fake_smtp):
     client = _login_admin(app, db)
     resp = client.post("/admin/users/new", data={
         "username": "newdba", "email": "New.DBA@Example.com",
-        "password": "SomeGoodPass1", "role": "dba", "is_active": "on",
+        "password": "SomeGoodPass1", "role_id": str(_role_id(app, "dba")), "is_active": "on",
     }, follow_redirects=True)
     assert resp.status_code == 200
     with app.app_context():
@@ -55,11 +64,11 @@ def test_duplicate_email_rejected(app, db, fake_smtp):
     client = _login_admin(app, db)
     client.post("/admin/users/new", data={
         "username": "userone", "email": "dup@example.com",
-        "password": "SomeGoodPass1", "role": "readonly",
+        "password": "SomeGoodPass1", "role_id": str(_role_id(app, "readonly")),
     })
     resp = client.post("/admin/users/new", data={
         "username": "usertwo", "email": "DUP@example.com",
-        "password": "SomeGoodPass1", "role": "readonly",
+        "password": "SomeGoodPass1", "role_id": str(_role_id(app, "readonly")),
     })
     assert resp.status_code == 200
     with app.app_context():
@@ -72,7 +81,7 @@ def test_invalid_email_rejected(app, db, fake_smtp):
     client = _login_admin(app, db)
     resp = client.post("/admin/users/new", data={
         "username": "bademail", "email": "not-an-email",
-        "password": "SomeGoodPass1", "role": "readonly",
+        "password": "SomeGoodPass1", "role_id": str(_role_id(app, "readonly")),
     })
     assert resp.status_code == 200
     with app.app_context():
@@ -86,7 +95,7 @@ def test_non_admin_cannot_create_user(app, db, fake_smtp, role):
     client = _login_role(app, db, role, name=f"u_{role.value}")
     resp = client.post("/admin/users/new", data={
         "username": "shouldnotexist", "email": "x@example.com",
-        "password": "SomeGoodPass1", "role": "admin",
+        "password": "SomeGoodPass1", "role_id": str(_role_id(app, "admin")),
     })
     assert resp.status_code == 302
     with app.app_context():
@@ -100,7 +109,7 @@ def test_blank_password_with_mail_enabled_sends_invitation(app, db, fake_smtp):
     client = _login_admin(app, db)
     resp = client.post("/admin/users/new", data={
         "username": "invited", "email": "invited@example.com",
-        "password": "", "role": "readonly", "is_active": "on",
+        "password": "", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     }, follow_redirects=True)
     assert resp.status_code == 200
 
@@ -134,7 +143,7 @@ def test_smtp_failure_still_commits_user_creation(app, db, monkeypatch):
     client = _login_admin(app, db)
     resp = client.post("/admin/users/new", data={
         "username": "willexist", "email": "willexist@example.com",
-        "password": "", "role": "readonly", "is_active": "on",
+        "password": "", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     }, follow_redirects=True)
     assert resp.status_code == 200
     with app.app_context():
@@ -147,7 +156,7 @@ def test_blank_password_with_mail_disabled_rejected(app, db, fake_smtp):
     client = _login_admin(app, db)
     resp = client.post("/admin/users/new", data={
         "username": "nomail", "email": "nomail@example.com",
-        "password": "", "role": "readonly", "is_active": "on",
+        "password": "", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     })
     assert resp.status_code == 200
     with app.app_context():
@@ -162,7 +171,7 @@ def test_resend_setup_email_reissues_token_without_duplicating_user(app, db, fak
     client = _login_admin(app, db)
     client.post("/admin/users/new", data={
         "username": "resendme", "email": "resendme@example.com",
-        "password": "", "role": "readonly", "is_active": "on",
+        "password": "", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     })
     with app.app_context():
         user = ToolUser.query.filter_by(username="resendme").first()
@@ -183,7 +192,7 @@ def test_non_admin_cannot_resend_setup_email(app, db, fake_smtp):
     admin_client = _login_admin(app, db)
     admin_client.post("/admin/users/new", data={
         "username": "target", "email": "target@example.com",
-        "password": "", "role": "readonly", "is_active": "on",
+        "password": "", "role_id": str(_role_id(app, "readonly")), "is_active": "on",
     })
     with app.app_context():
         uid = ToolUser.query.filter_by(username="target").first().id

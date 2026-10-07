@@ -8,9 +8,9 @@ redirect pattern that every future module will reuse.
 
 import logging
 
-from flask_login import login_required
 from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
+from app.auth import permission_required
 from app.extensions import db
 from app.models.project import Project
 from app.modules.schema_diff.loader import project_dir
@@ -21,7 +21,7 @@ projects_bp = Blueprint("projects", __name__, template_folder="../../templates/p
 
 
 @projects_bp.route("/")
-@login_required
+@permission_required("projects.view")
 def list_projects():
     projects = Project.query.order_by(Project.name.asc()).all()
 
@@ -55,7 +55,7 @@ def list_projects():
 
 
 @projects_bp.route("/new", methods=["GET", "POST"])
-@login_required
+@permission_required("projects.create")
 def create_project():
     if request.method == "POST":
         name = request.form.get("name", "").strip()
@@ -98,7 +98,7 @@ def create_project():
 
 
 @projects_bp.route("/<int:project_id>/edit", methods=["GET", "POST"])
-@login_required
+@permission_required("projects.edit")
 def edit_project(project_id: int):
     project = Project.query.get_or_404(project_id)
 
@@ -137,7 +137,7 @@ def edit_project(project_id: int):
 
 
 @projects_bp.route("/<int:project_id>/delete", methods=["POST"])
-@login_required
+@permission_required("projects.delete")
 def delete_project(project_id: int):
     project = Project.query.get_or_404(project_id)
     try:

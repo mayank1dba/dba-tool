@@ -59,8 +59,8 @@ import uuid
 from datetime import datetime
 
 from flask import Blueprint, Response, jsonify, render_template, request
-from flask_login import login_required
 
+from app.auth import permission_required
 from app.models.project import Project
 from app.models.service import Service
 from app.modules.schema_diff.compare import DEFAULT_OPTIONS, build_detail_rows, compare_sites
@@ -107,7 +107,7 @@ def _load_result(result_id: str):
 
 
 @schema_diff_bp.route("/")
-@login_required
+@permission_required("schema_diff.view")
 def index():
     # Reusing the exact Project query/pattern storage & servers modules
     # already use for their project-filter dropdown — no Schema-Diff-
@@ -117,7 +117,7 @@ def index():
 
 
 @schema_diff_bp.route("/api/services")
-@login_required
+@permission_required("schema_diff.view")
 def api_services():
     """Active services for one engine, in Service Management's display
     order — populates the Setup page's Step 2 once an engine is picked."""
@@ -131,7 +131,7 @@ def api_services():
 
 
 @schema_diff_bp.route("/api/environments")
-@login_required
+@permission_required("schema_diff.view")
 def api_environments():
     """Every environment within one project that has a snapshot for one
     engine+service (plus a suggested default) — called once per project
@@ -154,7 +154,7 @@ def api_environments():
 
 
 @schema_diff_bp.route("/api/databases")
-@login_required
+@permission_required("schema_diff.view")
 def api_databases():
     """Database names discovered in one project's Service snapshot for one
     environment — populates the Setup page's per-project "Database"
@@ -178,7 +178,7 @@ def api_databases():
 
 # ── comparison run ─────────────────────────────────────────────────────────
 @schema_diff_bp.route("/api/compare", methods=["POST"])
-@login_required
+@permission_required("schema_diff.run")
 def api_compare():
     data = request.get_json() or {}
     engine = data.get("engine")
@@ -264,7 +264,7 @@ def api_compare():
 
 
 @schema_diff_bp.route("/api/results/<result_id>")
-@login_required
+@permission_required("schema_diff.view")
 def api_get_result(result_id):
     result = _load_result(result_id)
     if not result:
@@ -273,7 +273,7 @@ def api_get_result(result_id):
 
 
 @schema_diff_bp.route("/api/results/<result_id>/object/<path:object_key>")
-@login_required
+@permission_required("schema_diff.view")
 def api_get_object_detail(result_id, object_key):
     result = _load_result(result_id)
     if not result:
@@ -310,7 +310,7 @@ def api_get_object_detail(result_id, object_key):
 
 
 @schema_diff_bp.route("/api/export/<result_id>")
-@login_required
+@permission_required("schema_diff.export")
 def api_export(result_id):
     result = _load_result(result_id)
     if not result:

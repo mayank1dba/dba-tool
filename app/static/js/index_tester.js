@@ -13,6 +13,18 @@
  *       pgHistory (from nav) -> click a row -> pgResults
  */
 
+// ── RBAC V2 UI-consistency fix ───────────────────────────────────────────
+// IT_CAPS (injected by index_tester/index.html from
+// current_user.has_permission(...)) is the single source of truth every
+// mutation control below checks before rendering itself. index_impact.view
+// needs no entry here — reaching this page at all already required it.
+// This is UX/defense-in-depth only: every corresponding backend endpoint
+// independently re-checks the same permission regardless of itCan()'s
+// answer, so manipulating this client-side can never grant real access.
+function itCan(capability) {
+    return !!(typeof IT_CAPS !== "undefined" && IT_CAPS[capability]);
+}
+
 // ── state ──────────────────────────────────────────────────────────────
 
 let itServers = [];
@@ -94,7 +106,7 @@ function itRenderServers() {
                 </div>
             </div>
             <div style="display:flex;gap:8px">
-                <button class="btn btn-sm btn-outline-danger" onclick="itDeleteServer(${s.id})"><i class="ti ti-trash" aria-hidden="true"></i></button>
+                ${itCan("manage_targets") ? `<button class="btn btn-sm btn-outline-danger" onclick="itDeleteServer(${s.id})"><i class="ti ti-trash" aria-hidden="true"></i></button>` : ""}
                 <button class="btn btn-sm btn-primary" onclick="itUseServer(${s.id})">Use this <i class="ti ti-arrow-right" aria-hidden="true"></i></button>
             </div>
         </div>`).join("");
@@ -112,7 +124,7 @@ function itRenderServers() {
             </div>
             <div class="d-flex gap-2">
                 <button class="btn btn-sm btn-outline-secondary" onclick="itShowHistory(1)"><i class="ti ti-history" aria-hidden="true"></i> History</button>
-                <button class="btn btn-sm btn-primary" onclick="itShowAddServer()"><i class="ti ti-plus" aria-hidden="true"></i> Add server</button>
+                ${itCan("manage_targets") ? `<button class="btn btn-sm btn-primary" onclick="itShowAddServer()"><i class="ti ti-plus" aria-hidden="true"></i> Add server</button>` : ""}
             </div>
         </div>
         ${banner}
@@ -126,6 +138,7 @@ function itUseServer(id) {
 }
 
 function itDeleteServer(id) {
+    if (!itCan("manage_targets")) return;
     if (!confirm("Delete this load test server? Past runs against it stay in history.")) return;
     itFetchJson(`/index-tester/api/servers/${id}`, { method: "DELETE" }).then(() => itShowServers());
 }
@@ -133,6 +146,7 @@ function itDeleteServer(id) {
 // ══════════════════════════ PAGE 2: Add Server ══════════════════════════
 
 function itShowAddServer() {
+    if (!itCan("manage_targets")) return;
     itStopPolling();
     itConnTestResult = null;
     itApp().innerHTML = itRenderAddServer();
@@ -193,15 +207,16 @@ function itRenderAddServer() {
                 </div>
             </div>
 
+            ${itCan("test_connection") ? `
             <div class="mt-3 d-flex gap-2 align-items-center">
                 <button class="btn btn-sm btn-outline-secondary" onclick="itTestServerConnection()">
                     <i class="ti ti-plug-connected" aria-hidden="true"></i> Test connection
                 </button>
                 <span id="it-srv-test-result" style="font-size:12px"></span>
-            </div>
+            </div>` : ""}
 
             <div class="mt-3 d-flex gap-2">
-                <button class="btn btn-primary btn-sm" onclick="itSaveServer()">Save</button>
+                ${itCan("manage_targets") ? `<button class="btn btn-primary btn-sm" onclick="itSaveServer()">Save</button>` : ""}
                 <button class="btn btn-outline-secondary btn-sm" onclick="itShowServers()">Cancel</button>
             </div>
         </div>`;
@@ -223,6 +238,7 @@ function itReadServerForm() {
 }
 
 function itTestServerConnection() {
+    if (!itCan("test_connection")) return;
     const form = itReadServerForm();
     const el = document.getElementById("it-srv-test-result");
     el.style.color = "var(--dba-text-4)";
@@ -244,6 +260,7 @@ function itTestServerConnection() {
 }
 
 function itSaveServer(silent) {
+    if (!itCan("manage_targets")) return Promise.resolve(null);
     const form = itReadServerForm();
     if (!form.name || !form.hostname || !form.port || !form.username) {
         if (!silent) alert("Name, hostname, port, and username are required.");
@@ -388,9 +405,9 @@ function itRenderSetup() {
 
                 <div class="d-flex gap-2">
                     <button class="btn btn-outline-secondary btn-sm" onclick="itSaveConfigOnly()">Save config</button>
-                    <button class="btn btn-primary btn-sm flex-grow-1" onclick="itStartTest()">
+                    ${itCan("run") ? `<button class="btn btn-primary btn-sm flex-grow-1" onclick="itStartTest()">
                         <i class="ti ti-player-play" aria-hidden="true"></i> Start test
-                    </button>
+                    </button>` : ""}
                 </div>
                 <div id="it-start-error" class="mt-2" style="font-size:12px;color:var(--dba-red)"></div>
             </div>
@@ -580,6 +597,7 @@ function itSaveConfigOnly() {
 }
 
 function itStartTest() {
+    if (!itCan("run")) return;
     const config = itCollectRunConfig();
     const errorEl = document.getElementById("it-start-error");
     errorEl.textContent = "";
@@ -631,7 +649,7 @@ function itRenderRunningShell() {
             <div id="it-running-partial"></div>
         </div>
         <div class="d-flex gap-2">
-            <button class="btn btn-outline-danger btn-sm" onclick="itAbortRun()"><i class="ti ti-player-stop" aria-hidden="true"></i> Abort</button>
+            ${itCan("run") ? `<button class="btn btn-outline-danger btn-sm" onclick="itAbortRun()"><i class="ti ti-player-stop" aria-hidden="true"></i> Abort</button>` : ""}
             <button class="btn btn-primary btn-sm" id="it-running-view-results" disabled onclick="itShowResults(itCurrentRunId)">
                 View full results <i class="ti ti-arrow-right" aria-hidden="true"></i>
             </button>
@@ -695,6 +713,7 @@ function itRenderRunningUpdate(status) {
 }
 
 function itAbortRun() {
+    if (!itCan("run")) return;
     if (!confirm("Abort this running test? Partial results will still be saved.")) return;
     itFetchJson(`/index-tester/api/runs/${itCurrentRunId}/abort`, { method: "PATCH" }).then(({ ok, body }) => {
         if (!ok) alert(body.error || "Could not abort.");
@@ -739,9 +758,9 @@ function itRenderResults() {
                     load mix: ${IT_OP_TYPES.map(op => `${op[0].toUpperCase()} ${run[`${op}_pct`]}%`).join(" / ")}</div>
             </div>
             <div class="d-flex gap-2">
-                <a class="btn btn-sm btn-outline-secondary" href="/index-tester/api/runs/${run.id}/export"><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Excel</a>
+                ${itCan("export") ? `<a class="btn btn-sm btn-outline-secondary" href="/index-tester/api/runs/${run.id}/export"><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Excel</a>` : ""}
                 <button class="btn btn-sm btn-outline-secondary" onclick="alert('PDF export is not implemented in this version — use Excel or Email.')"><i class="ti ti-file-type-pdf" aria-hidden="true"></i> PDF</button>
-                <button class="btn btn-sm btn-outline-secondary" onclick="itShowEmailPrompt()"><i class="ti ti-mail" aria-hidden="true"></i> Email</button>
+                ${itCan("export") ? `<button class="btn btn-sm btn-outline-secondary" onclick="itShowEmailPrompt()"><i class="ti ti-mail" aria-hidden="true"></i> Email</button>` : ""}
             </div>
         </div>
 
@@ -985,14 +1004,15 @@ function itRenderRecommendationTab() {
                 <div style="font-weight:700;color:${IT_VERDICT_COLOR[verdict] || "var(--dba-text-4)"}">${(IT_VERDICT_LABEL[verdict] || "Pending").toUpperCase()}</div>
                 <div style="font-size:12px;color:var(--dba-text-4);margin:6px 0">${itVerdictExplanation(verdict)}</div>
                 <div class="d-flex gap-2 mt-2">
-                    <button class="btn btn-sm btn-primary" onclick="itShowEmailPrompt()"><i class="ti ti-mail" aria-hidden="true"></i> Send report</button>
-                    <a class="btn btn-sm btn-outline-secondary" href="/index-tester/api/runs/${run.id}/export"><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Download Excel</a>
+                    ${itCan("export") ? `<button class="btn btn-sm btn-primary" onclick="itShowEmailPrompt()"><i class="ti ti-mail" aria-hidden="true"></i> Send report</button>` : ""}
+                    ${itCan("export") ? `<a class="btn btn-sm btn-outline-secondary" href="/index-tester/api/runs/${run.id}/export"><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Download Excel</a>` : ""}
                 </div>
             </div></div>
         </div>`;
 }
 
 function itShowEmailPrompt() {
+    if (!itCan("export")) return;
     const recipients = prompt("Send this report to (comma-separated emails):", itCurrentRun.email_recipients || "");
     if (!recipients) return;
     itFetchJson(`/index-tester/api/runs/${itCurrentRun.id}/email`, {
@@ -1033,7 +1053,7 @@ function itRenderHistory(data) {
                         <td>${r.verdict ? `<span style="color:${IT_VERDICT_COLOR[r.verdict]};font-weight:600">${IT_VERDICT_LABEL[r.verdict]}</span>` : "—"}</td>
                         <td>
                             <button class="btn btn-sm btn-outline-secondary py-0 px-2" onclick="event.stopPropagation(); itShowResults(${r.id})" title="View"><i class="ti ti-eye" aria-hidden="true"></i></button>
-                            <a class="btn btn-sm btn-outline-secondary py-0 px-2" href="/index-tester/api/runs/${r.id}/export" onclick="event.stopPropagation()" title="Download"><i class="ti ti-download" aria-hidden="true"></i></a>
+                            ${itCan("export") ? `<a class="btn btn-sm btn-outline-secondary py-0 px-2" href="/index-tester/api/runs/${r.id}/export" onclick="event.stopPropagation()" title="Download"><i class="ti ti-download" aria-hidden="true"></i></a>` : ""}
                         </td>
                     </tr>`).join("") || '<tr><td colspan="10" class="text-center text-muted py-4">No runs yet.</td></tr>'}
                 </tbody>

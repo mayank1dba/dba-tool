@@ -19,16 +19,14 @@ export_extraction_config() below).
 import json
 import logging
 
-from flask_login import login_required
 from flask import Blueprint, Response, flash, jsonify, redirect, render_template, request, url_for
 
-from app.auth import min_role_required
+from app.auth import permission_required
 from app.extensions import db
 from app.models.project import Project
 from app.models.server import DatabaseType, Environment, Server, ServerRole
 from app.models.service import Service
 from app.modules.schema_diff.loader import project_dir
-from app.models.tool_user import ToolRole
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +70,7 @@ def _services_for_dropdown():
 
 
 @servers_bp.route("/")
-@login_required
+@permission_required("servers.view")
 def list_servers():
     project_id = request.args.get("project_id", type=int)
     query = Server.query
@@ -86,7 +84,7 @@ def list_servers():
 
 
 @servers_bp.route("/new", methods=["GET", "POST"])
-@login_required
+@permission_required("servers.create")
 def create_server():
     projects = Project.query.filter_by(is_active=True).order_by(Project.name.asc()).all()
 
@@ -142,7 +140,7 @@ def create_server():
 
 
 @servers_bp.route("/<int:server_id>/edit", methods=["GET", "POST"])
-@login_required
+@permission_required("servers.edit")
 def edit_server(server_id: int):
     server = Server.query.get_or_404(server_id)
     projects = Project.query.order_by(Project.name.asc()).all()
@@ -202,7 +200,7 @@ def edit_server(server_id: int):
 
 
 @servers_bp.route("/<int:server_id>/delete", methods=["POST"])
-@login_required
+@permission_required("servers.delete")
 def delete_server(server_id: int):
     server = Server.query.get_or_404(server_id)
     try:
@@ -219,14 +217,14 @@ def delete_server(server_id: int):
 
 
 @servers_bp.route("/<int:server_id>/detail")
-@login_required
+@permission_required("servers.view")
 def server_detail(server_id: int):
     server = Server.query.get_or_404(server_id)
     return render_template("servers/detail.html", server=server)
 
 
 @servers_bp.route("/<int:server_id>/export-schema-diff-config")
-@min_role_required(ToolRole.DBA)
+@permission_required("servers.export_credentials")
 def export_schema_diff_config(server_id: int):
     """
     Downloadable extraction config JSON for scripts/schema_diff/extract_*.py
@@ -277,7 +275,7 @@ def export_schema_diff_config(server_id: int):
 
 
 @servers_bp.route("/<int:server_id>/detail/api")
-@login_required
+@permission_required("servers.view")
 def server_detail_api(server_id: int):
     from flask import jsonify, current_app, request as req
     from app.modules.servers.checks import collect_server_detail
