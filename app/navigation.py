@@ -28,6 +28,14 @@ Three kinds of item:
     feature that does not exist yet (Alerts, Backup, Logs). Always
     rendered, unconditionally, exactly as it was before this phase: there
     is no real route or permission behind it to gate on.
+
+Active-link highlighting: base.html's sidebar defaults to matching on
+`request.blueprint` (one highlighted link per blueprint) — correct as
+long as a blueprint maps to exactly one nav item. The `admin` blueprint
+now backs two distinct items (Tool Users, Roles & Permissions), so both
+carry an explicit "active_prefix" (a request.path prefix) instead; the
+template checks that first and only falls back to the blueprint check
+when an item has no "active_prefix" of its own.
 """
 
 NAV_SECTIONS = [
@@ -90,8 +98,12 @@ NAV_SECTIONS = [
     {
         "title": "Administration",
         "items": [
-            {"label": "RBAC", "icon": "ti ti-shield-lock",
-             "endpoint": "admin.list_users", "permission": "rbac.view"},
+            {"label": "Tool Users", "icon": "ti ti-users-group",
+             "endpoint": "admin.list_users", "permission": "rbac.view",
+             "active_prefix": "/admin/users"},
+            {"label": "Roles & Permissions", "icon": "ti ti-shield-lock",
+             "endpoint": "admin.roles", "permission": "rbac.view",
+             "active_prefix": "/admin/roles"},
             {"label": "Settings", "icon": "ti ti-settings",
              "endpoint": "settings.index", "permission": None, "self_service": True},
         ],

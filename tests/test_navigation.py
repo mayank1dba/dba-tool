@@ -97,8 +97,8 @@ INTERN_EXPECTED_VISIBLE = ["Dashboard", "Health", "Replication", "Storage & Grow
                            "Slow Queries", "Servers"]
 INTERN_EXPECTED_HIDDEN = ["Projects", "Runtime Queries", "Schema Diff",
                           "Service Management", "Index Impact Tester",
-                          "Users & Privileges", "RBAC", "Log Analyzer",
-                          "Slow Log Insights", "Log Insight Manually"]
+                          "Users & Privileges", "Tool Users", "Roles & Permissions",
+                          "Log Analyzer", "Slow Log Insights", "Log Insight Manually"]
 
 
 @pytest.fixture()
@@ -202,7 +202,9 @@ def test_hidden_item_route_is_still_backend_protected(app, db):
 
 def test_admin_sidebar_shows_rbac_link(app, db):
     admin_client = _login(app, db, "admin_sidebar_probe", ToolRole.ADMIN)
-    assert "RBAC" in _rendered_labels(admin_client.get("/").get_data(as_text=True))
+    labels = _rendered_labels(admin_client.get("/").get_data(as_text=True))
+    assert "Tool Users" in labels
+    assert "Roles & Permissions" in labels
 
 
 def test_viewer_sidebar_hides_rbac_link_and_route_stays_protected(app, db):
@@ -213,7 +215,9 @@ def test_viewer_sidebar_hides_rbac_link_and_route_stays_protected(app, db):
     # each other's cached identity — a test-harness artifact (see the
     # identical note in tests/test_rbac_v2_phase3b_migration.py).
     viewer_client = _login(app, db, "viewer_sidebar_probe", ToolRole.VIEWER)
-    assert "RBAC" not in _rendered_labels(viewer_client.get("/").get_data(as_text=True))
+    labels = _rendered_labels(viewer_client.get("/").get_data(as_text=True))
+    assert "Tool Users" not in labels
+    assert "Roles & Permissions" not in labels
     resp = viewer_client.get("/admin/users", follow_redirects=False)
     assert resp.status_code == 302
 
@@ -225,3 +229,35 @@ def test_active_highlighting_still_works(app, db):
     html = client.get("/health/").get_data(as_text=True)
     assert re.search(r'dba-side-link active"[^>]*>\s*<i class="ti ti-heartbeat"', html) \
         or 'class="dba-side-link active"' in html
+
+
+def _active_label(html):
+    """Returns the label of whichever sidebar link currently carries the
+    'active' class, or None if none does."""
+    m = re.search(
+        r'<a [^>]*class="dba-side-link active"[^>]*>\s*<i[^>]*></i>\s*([^<\n]+)',
+        html,
+    )
+    return m.group(1).strip() if m else None
+
+
+def test_tool_users_and_roles_permissions_highlight_independently(app, db):
+    """The admin blueprint now backs two distinct nav items -- each must
+    highlight only on its own page, not both at once (the pre-split
+    blueprint-wide match would have lit up both simultaneously)."""
+    client = _login(app, db, "admin_highlight_split_user", ToolRole.ADMIN)
+
+    users_html = client.get("/admin/users").get_data(as_text=True)
+    assert _active_label(users_html) == "Tool Users"
+
+    roles_html = client.get("/admin/roles").get_data(as_text=True)
+    assert _active_label(roles_html) == "Roles &amp; Permissions"
+
+
+def test_tool_users_stays_active_on_sub_pages(app, db):
+    """/admin/users/new shares the admin blueprint with /admin/roles --
+    the active_prefix match (not a bare blueprint match) must still
+    resolve to 'Tool Users' here, not 'Roles & Permissions'."""
+    client = _login(app, db, "admin_highlight_subpage_user", ToolRole.ADMIN)
+    html = client.get("/admin/users/new").get_data(as_text=True)
+    assert _active_label(html) == "Tool Users"

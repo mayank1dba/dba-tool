@@ -34,7 +34,7 @@
         <span class="dba-side-link disabled"><i class="{{ item['icon'] }}" aria-hidden="true"></i>{{ item['label'] }}</span>
         {% else %}
         <a href="{{ url_for(item['endpoint']) }}"
-           class="dba-side-link {% if request.blueprint == item['endpoint'].split('.')[0] %}active{% endif %}">
+           class="dba-side-link {% if item['active_prefix'] %}{% if request.path.startswith(item['active_prefix']) %}active{% endif %}{% elif request.blueprint == item['endpoint'].split('.')[0] %}active{% endif %}">
             <i class="{{ item['icon'] }}" aria-hidden="true"></i>{{ item['label'] }}
         </a>
         {% endif %}

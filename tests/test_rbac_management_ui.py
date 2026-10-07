@@ -316,7 +316,8 @@ def test_granted_permission_shows_sidebar_item_without_relogin(app, db):
     _clear_login_cache()
     html_before = viewer_client.get("/").get_data(as_text=True)
     labels_before = re.findall(r'dba-side-link[^>]*>\s*<i[^>]*></i>\s*([^<]+?)\s*(?:<)', html_before)
-    assert "RBAC" not in [l.strip() for l in labels_before]
+    assert "Tool Users" not in [l.strip() for l in labels_before]
+    assert "Roles &amp; Permissions" not in [l.strip() for l in labels_before]
 
     # rbac.view is admin-only by default and has a dedicated sidebar entry
     # (unlike e.g. query_monitor.explain, which gates an action, not a
@@ -331,7 +332,8 @@ def test_granted_permission_shows_sidebar_item_without_relogin(app, db):
     _clear_login_cache()
     html_after = viewer_client.get("/").get_data(as_text=True)
     labels_after = re.findall(r'dba-side-link[^>]*>\s*<i[^>]*></i>\s*([^<]+?)\s*(?:<)', html_after)
-    assert "RBAC" in [l.strip() for l in labels_after]
+    assert "Tool Users" in [l.strip() for l in labels_after]
+    assert "Roles &amp; Permissions" in [l.strip() for l in labels_after]
 
 
 # ── Inactive user / inactive role ────────────────────────────────────────
