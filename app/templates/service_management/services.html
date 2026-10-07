@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "common/csrf.html" as csrf %}
 {% block title %}Service Management — DBA Ops Tool{% endblock %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
@@ -57,6 +58,7 @@
                 <td class="text-end" style="padding-right:16px">
                     {% if current_user.has_permission("service_management.manage") %}
                     <form action="{{ url_for('service_management.toggle_service', service_id=s.id) }}" method="post" class="d-inline">
+                        {{ csrf.csrf_input() }}
                         <button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2" title="{{ 'Disable' if s.is_active else 'Enable' }}">
                             <i class="ti {{ 'ti-eye-off' if s.is_active else 'ti-eye' }}" style="font-size:12px" aria-hidden="true"></i>
                         </button>
@@ -67,6 +69,7 @@
                     </a>
                     <form action="{{ url_for('service_management.delete_service', service_id=s.id) }}" method="post" class="d-inline"
                           onsubmit="return confirm('Delete service {{ s.name }}? Any project mappings for it will also be removed.');">
+                        {{ csrf.csrf_input() }}
                         <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2" title="Delete">
                             <i class="ti ti-trash" style="font-size:12px" aria-hidden="true"></i>
                         </button>

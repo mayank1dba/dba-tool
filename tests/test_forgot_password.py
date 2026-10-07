@@ -4,8 +4,25 @@ APP_BASE_URL vs. attacker-controlled Host header, and email-mocked
 generation of the reset link. No real SMTP network connection is made.
 """
 
+import secrets
+
 from app.models.tool_user import ToolRole, ToolUser
 from tests.test_email_service import _configure_mail, fake_smtp  # noqa: F401
+
+
+def _csrf_token_for_host(client, host):
+    """Seeds a CSRF token whose session cookie is scoped to `host` --
+    needed only because these two tests deliberately send a spoofed Host
+    header (to test APP_BASE_URL trust), and Werkzeug's test-client
+    cookiejar (unlike a real browser) keys cookies by the Host header of
+    the request that set them, not by actual network destination. A real
+    browser's cookie store doesn't work this way -- Host-header spoofing
+    doesn't change which cookies get attached -- so this is a test-client
+    quirk to work around, not a production concern."""
+    token = secrets.token_urlsafe(32)
+    with client.session_transaction(headers={"Host": host}) as sess:
+        sess["_csrf_token"] = token
+    return token
 
 
 def _make_user(app, db, **overrides):
@@ -79,8 +96,9 @@ def test_host_header_cannot_override_configured_app_base_url(app, db, fake_smtp)
     _configure_mail(app, app_base_url="https://trusted.dba-tool.example.com")
     _make_user(app, db)
     client = app.test_client()
+    token = _csrf_token_for_host(client, "evil.attacker.example.com")
     client.post("/forgot-password", data={"email": "fpuser@example.com"},
-               headers={"Host": "evil.attacker.example.com"})
+               headers={"Host": "evil.attacker.example.com", "X-CSRF-Token": token})
 
     assert len(fake_smtp.instances) == 1
     body = fake_smtp.instances[0].sent_message.get_content()
@@ -102,8 +120,9 @@ def test_host_header_used_only_when_app_base_url_unset(app, db, fake_smtp):
     _configure_mail(app, app_base_url="")
     _make_user(app, db)
     client = app.test_client()
+    token = _csrf_token_for_host(client, "dev.local")
     client.post("/forgot-password", data={"email": "fpuser@example.com"},
-               headers={"Host": "dev.local"})
+               headers={"Host": "dev.local", "X-CSRF-Token": token})
     body = fake_smtp.instances[0].sent_message.get_content()
     assert "dev.local" in body  # documented fallback-only-when-unset behavior
 

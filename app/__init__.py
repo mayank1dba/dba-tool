@@ -31,15 +31,16 @@ def create_app(config_name: str | None = None) -> Flask:
     from app.models import rbac  # noqa: F401
 
     # Auth (Flask-Login)
-    from app.auth import generate_csrf_token, init_auth, auth_bp
+    from app.auth import init_auth, init_csrf_protection, auth_bp
     init_auth(app)
     app.register_blueprint(auth_bp)
 
-    # RBAC V2 Phase 5: exposes the minimal session-bound CSRF token (see
-    # app/auth.py's module-level docstring on it) to templates as
-    # csrf_token() — used today only by admin/roles.html's permission-
-    # matrix save action.
-    app.jinja_env.globals["csrf_token"] = generate_csrf_token
+    # App-wide CSRF protection (see app/auth.py's docstring on
+    # init_csrf_protection/_csrf_before_request for exactly what this
+    # does and does not cover) — registered before blueprints purely for
+    # readability; before_request hooks apply to every request regardless
+    # of registration order relative to the routes they guard.
+    init_csrf_protection(app)
 
     # Blueprints
     _register_blueprints(app)

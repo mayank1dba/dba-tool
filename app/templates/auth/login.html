@@ -1,3 +1,4 @@
+{% import "common/csrf.html" as csrf %}
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="light">
 <head>
@@ -62,6 +63,7 @@
     {% endwith %}
 
     <form method="post" autocomplete="on">
+        {{ csrf.csrf_input() }}
         <div class="mb-3">
             <label class="form-label" for="username">Username or email</label>
             <input type="text" id="username" name="username" class="form-control"

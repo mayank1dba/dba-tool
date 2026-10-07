@@ -548,11 +548,11 @@ def test_non_rbac_manage_user_denied_on_every_new_endpoint(app, db, make_request
 # ── CSRF rejection on every new mutation endpoint ───────────────────────
 
 @pytest.mark.parametrize("make_request", [
-    lambda c, rid: c.post("/admin/api/roles", json={"display_name": "csrf-probe"}),
+    lambda c, rid: c.post("/admin/api/roles", json={"display_name": "csrf-probe"}, _omit_csrf=True),
     lambda c, rid: c.post(f"/admin/api/roles/{rid}/metadata",
-                          json={"display_name": "x", "is_active": True}),
-    lambda c, rid: c.post(f"/admin/api/roles/{rid}/toggle"),
-    lambda c, rid: c.post(f"/admin/api/roles/{rid}/delete"),
+                          json={"display_name": "x", "is_active": True}, _omit_csrf=True),
+    lambda c, rid: c.post(f"/admin/api/roles/{rid}/toggle", _omit_csrf=True),
+    lambda c, rid: c.post(f"/admin/api/roles/{rid}/delete", _omit_csrf=True),
 ])
 def test_missing_csrf_token_rejected_on_every_new_endpoint(app, db, make_request):
     role = _make_custom_role(db, "csrf-target-role", "CSRF Target", ["dashboard.view"])

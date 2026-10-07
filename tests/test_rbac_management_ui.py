@@ -252,7 +252,7 @@ def test_missing_csrf_token_rejected(app, db):
     roles, _, _ = _load_page_data(client)
     viewer_role = _role_by_key(roles, "viewer")
     resp = client.post(f"/admin/api/roles/{viewer_role['id']}/permissions",
-                       json={"permission_keys": viewer_role["granted"]})
+                       json={"permission_keys": viewer_role["granted"]}, _omit_csrf=True)
     assert resp.status_code == 403
     assert resp.get_json()["ok"] is False
 

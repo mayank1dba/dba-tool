@@ -216,35 +216,52 @@ def permission_required(permission_key: str):
     return decorator
 
 
-# ── Minimal session-bound CSRF token (Phase 5) ──────────────────────────
+# ── App-wide session-bound CSRF protection ──────────────────────────────
 #
-# This application has NO CSRF framework anywhere (no Flask-WTF, no
-# CSRFProtect, no csrf_token on any existing form/fetch call — confirmed
-# by grep across the whole codebase during Phase 5). That is a real,
-# pre-existing, app-wide gap affecting every mutating route in every
-# module, not something introduced here, and fixing it everywhere is a
-# large, separately-reviewable change (it touches every POST/DELETE/PATCH
-# route and every template that submits one). Pulling in a full framework
-# silently, scoped to one new endpoint, would be exactly the kind of
-# unrequested, unrelated-seeming change this project's conventions avoid.
+# This started (an earlier change set) as a hand-rolled token scoped to a
+# single endpoint (the Roles & Permissions page's mutation routes), with
+# every other mutating route in the app left unprotected — a gap flagged
+# in every security review since. This is that gap's app-wide close,
+# still using the same hand-rolled mechanism (no Flask-WTF/CSRFProtect
+# dependency added — `generate_csrf_token`/`csrf_token()` were already
+# named to match Flask-WTF's own convention specifically so this moment
+# wouldn't require a template rewrite).
 #
-# What IS added here, narrowly, for Phase 5's new role-permission mutation
-# endpoint only: a small session-bound random token (`generate_csrf_token`,
-# exposed to Jinja as the `csrf_token()` global — the same function name
-# Flask-WTF itself uses, so adopting that framework later would not even
-# need a template rename), checked via `validate_csrf_token` against an
-# `X-CSRF-Token` request header. This blocks a classic cross-site form
-# POST (which cannot read the page to obtain the token, and cannot set a
-# custom header cross-origin without triggering a CORS preflight this app
-# never answers), without claiming to be a general CSRF solution — it
-# protects exactly the one endpoint it is applied to, and no other.
+# `init_csrf_protection(app)` wires two things:
+#   1. `csrf_token()` as a Jinja global, for forms to embed a hidden
+#      `csrf_token` input (see app/templates/common/csrf.html's macro).
+#   2. `_csrf_before_request` as an app-wide `before_request` hook: for
+#      every non-safe-method request (anything but GET/HEAD/OPTIONS), it
+#      requires a valid token, taken from EITHER the `csrf_token` form
+#      field (classic HTML form POST) OR the `X-CSRF-Token` header
+#      (fetch/AJAX — see app/static/js/csrf.js, which adds this header to
+#      every mutating `fetch()` call in the browser automatically, so no
+#      individual JS module needs its own token-handling logic).
 #
-# Flagging prominently: every other existing mutating endpoint in this
-# application (Projects/Servers CRUD, Service Management, Index Impact
-# Tester, Admin user management, Settings, Slow Log, etc.) remains
-# unprotected against CSRF today. Extending this — or adopting a real
-# framework — application-wide is a separate, explicit decision for a
-# future phase, not something this change silently expands to cover.
+# This is deliberately independent of RBAC V2: `permission_required()`
+# answers "may this user do this"; this hook answers "did this user's own
+# browser actually choose to send this request." Neither layer can
+# satisfy the other — a valid CSRF token never grants a missing
+# permission, and holding the right permission never excuses a missing/
+# invalid token. Both must pass.
+#
+# One endpoint is explicitly exempt, by exact endpoint name (never a
+# blanket "/api/*" or blueprint-wide exemption — a mistake there would
+# silently strip protection from every other route sharing that prefix):
+# log_analyzer's push endpoint (`slow_log_insights.receive_log`) is
+# machine-to-machine, authenticated by a shared `X-Token`
+# (`LOG_PUSH_TOKEN`) compared with `hmac.compare_digest` — there is no
+# session/cookie in play at all for that request, so there is no ambient
+# browser credential for a forged cross-site request to ride on in the
+# first place, and requiring a session-bound token would simply break
+# every legitimate cron push (which has no browser session to have
+# loaded one from).
+
+CSRF_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# Exact `blueprint.endpoint` names, never a prefix/pattern match.
+CSRF_EXEMPT_ENDPOINTS = frozenset({"slow_log_insights.receive_log"})
+
 
 def generate_csrf_token() -> str:
     """Returns this session's CSRF token, creating one on first use.
@@ -266,6 +283,37 @@ def validate_csrf_token(submitted) -> bool:
     if not submitted or not expected:
         return False
     return secrets.compare_digest(str(submitted), expected)
+
+
+def _csrf_before_request():
+    if request.method in CSRF_SAFE_METHODS:
+        return None
+    if request.endpoint in CSRF_EXEMPT_ENDPOINTS:
+        return None
+
+    submitted = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
+    if not validate_csrf_token(submitted):
+        # WARNING-level, identity + path only — never the request body,
+        # which could carry a password/SMTP credential/token on some of
+        # these very routes.
+        actor = current_user.username if current_user.is_authenticated else "anonymous"
+        logger.warning(
+            "CSRF validation failed: actor=%s endpoint=%s method=%s path=%s",
+            actor, request.endpoint, request.method, request.path,
+        )
+        message = "Your session expired or the form token was invalid. Please reload and try again."
+        if _wants_json_response():
+            return jsonify({"ok": False, "message": message}), 403
+        flash(message, "danger")
+        return redirect(request.referrer or url_for("dashboard.index"))
+    return None
+
+
+def init_csrf_protection(app) -> None:
+    """Wires the Jinja `csrf_token()` global and the app-wide
+    `before_request` enforcement hook. Call once from create_app()."""
+    app.jinja_env.globals["csrf_token"] = generate_csrf_token
+    app.before_request(_csrf_before_request)
 
 
 # ── Login / logout routes ─────────────────────────────────────────────

@@ -9,6 +9,8 @@ engine-agnostic ORM layer.
 """
 
 import os
+import secrets
+import weakref
 
 import pytest
 
@@ -17,6 +19,80 @@ os.environ["SECRET_KEY"] = "test-secret"
 
 from app import create_app  # noqa: E402
 from app.extensions import db as _db  # noqa: E402
+
+# ── CSRF-aware test client ──────────────────────────────────────────────
+#
+# App-wide CSRF enforcement (app/auth.py's _csrf_before_request) now
+# requires a valid X-CSRF-Token/csrf_token on every non-safe-method
+# request. Hand-editing every one of the hundreds of client.post/put/
+# patch/delete calls across the suite to carry a token would be a huge,
+# error-prone mechanical change for no added test signal (those tests
+# are about RBAC/business logic, not about CSRF itself). Instead,
+# FlaskClient.open is wrapped once, here, so every test client
+# transparently gets a real, valid, session-bound token injected as the
+# X-CSRF-Token header on any mutating request that doesn't already
+# specify one -- it still goes through the exact same
+# validate_csrf_token() code path as a real browser request; nothing in
+# app code is bypassed or weakened.
+#
+# A test that specifically wants to prove CSRF rejection passes its own
+# X-CSRF-Token value explicitly (missing/garbage/cross-session) -- since
+# this wrapper only fills in the header when the caller didn't already
+# set it, an explicit (even empty-string) header always wins. For a test
+# that needs a *fully absent* token (no header, no form field), pass
+# `_omit_csrf=True` to the client call (e.g. `client.post(url, ...,
+# _omit_csrf=True)`) to skip auto-injection entirely for that one call.
+from flask.testing import FlaskClient  # noqa: E402
+
+_CSRF_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_csrf_token_by_client = weakref.WeakKeyDictionary()
+_original_client_open = FlaskClient.open
+
+
+def seed_csrf_token(client):
+    """Returns this test client's (lazily seeded) CSRF token -- the exact
+    value the auto-injecting wrapper below uses/would use. CSRF-specific
+    tests call this directly to get a real token to assert against, e.g.
+    to prove a token seeded for one client/session is rejected on
+    another."""
+    token = _csrf_token_by_client.get(client)
+    if token is None:
+        token = secrets.token_urlsafe(32)
+        with client.session_transaction() as sess:
+            sess["_csrf_token"] = token
+        _csrf_token_by_client[client] = token
+    return token
+
+
+def _open_with_auto_csrf(self, *args, **kwargs):
+    omit = kwargs.pop("_omit_csrf", False)
+    method = str(kwargs.get("method", "GET")).upper()
+    if not omit and method in _CSRF_MUTATING_METHODS:
+        token = seed_csrf_token(self)
+        from werkzeug.datastructures import Headers
+        headers = Headers(kwargs.get("headers") or {})
+        if "X-CSRF-Token" not in headers:
+            headers.set("X-CSRF-Token", token)
+        kwargs["headers"] = headers
+    return _original_client_open(self, *args, **kwargs)
+
+
+if not getattr(FlaskClient.open, "_is_csrf_auto_injecting", False):
+    # Guards against double-wrapping: this file has no `tests/__init__.py`
+    # package marker, so pytest's own conftest auto-discovery imports it
+    # as a bare top-level "conftest" module, while any test file that
+    # does `from tests.conftest import ...` (an established pattern in
+    # this suite, e.g. test_forgot_password.py importing from
+    # tests.test_email_service) creates a SECOND, separate module object
+    # for the same file via Python's implicit namespace-package
+    # resolution -- re-running this module's top-level code a second
+    # time. For every other cross-file import in this suite that's
+    # harmless (they only define fixtures/helpers); here it would wrap
+    # FlaskClient.open twice, with each wrapper's own independent
+    # `_csrf_token_by_client` cache racing to reseed the session,
+    # corrupting the very token it's supposed to keep consistent.
+    _open_with_auto_csrf._is_csrf_auto_injecting = True
+    FlaskClient.open = _open_with_auto_csrf
 
 
 @pytest.fixture()

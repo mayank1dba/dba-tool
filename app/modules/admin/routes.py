@@ -536,20 +536,12 @@ def update_role_permissions(role_id: int):
         permission_required() itself.
       - the add/remove diff is applied and committed as one transaction;
         any failure rolls back the whole change, never a partial write.
-      - a minimal session-bound CSRF token (see app/auth.py) is required
-        in the X-CSRF-Token header — see that module's docstring for
-        exactly what this does and does not protect against.
+      - a session-bound CSRF token (X-CSRF-Token header) is required —
+        enforced app-wide by app/auth.py's before_request hook, not a
+        local check here (see that module's docstring for exactly what
+        this does and does not protect against).
     """
-    from app.auth import validate_csrf_token
     from app.models.rbac import Permission, Role, RolePermission
-
-    if not validate_csrf_token(request.headers.get("X-CSRF-Token")):
-        logger.warning(
-            "RBAC permission-matrix save rejected: missing/invalid CSRF token "
-            "(actor=%s role_id=%s)", current_user.username, role_id,
-        )
-        return jsonify({"ok": False,
-                        "message": "Your session token is invalid or expired. Reload the page and try again."}), 403
 
     role = Role.query.get(role_id)
     if role is None or (role.is_system and role.key == "admin"):
@@ -619,24 +611,13 @@ def update_role_permissions(role_id: int):
 # Every mutation route below:
 #   - requires permission_required("rbac.manage") (view-only listing
 #     already happens inside roles() above, gated by rbac.view);
-#   - requires the same Phase 5 X-CSRF-Token header check;
+#   - requires a valid X-CSRF-Token header, enforced app-wide by
+#     app/auth.py's before_request hook (not a local check here);
 #   - delegates the actual DB-invariant logic to
 #     app/services/rbac_service.py, which raises RoleActionError for any
 #     rejected action with a safe, user-facing message;
 #   - logs actor + target role at WARNING (ERROR for a rejection caused by
 #     bad/unvalidated client input), never a request body or secret.
-
-def _check_csrf_or_403():
-    from app.auth import validate_csrf_token
-    if not validate_csrf_token(request.headers.get("X-CSRF-Token")):
-        logger.warning(
-            "RBAC role-management action rejected: missing/invalid CSRF token "
-            "(actor=%s path=%s)", current_user.username, request.path,
-        )
-        return jsonify({"ok": False,
-                        "message": "Your session token is invalid or expired. Reload the page and try again."}), 403
-    return None
-
 
 @admin_bp.route("/api/roles", methods=["POST"])
 @permission_required("rbac.manage")
@@ -645,10 +626,6 @@ def create_role():
     for the full set of invariants (key derivation/uniqueness, the ADMIN-
     as-template rejection, validation)."""
     from app.services.rbac_service import RoleActionError, create_custom_role
-
-    csrf_error = _check_csrf_or_403()
-    if csrf_error:
-        return csrf_error
 
     data = request.get_json(silent=True) or {}
     copy_from = data.get("copy_from_role_id")
@@ -693,10 +670,6 @@ def update_role_metadata_route(role_id: int):
     from app.models.rbac import Role
     from app.services.rbac_service import RoleActionError, update_role_metadata
 
-    csrf_error = _check_csrf_or_403()
-    if csrf_error:
-        return csrf_error
-
     role = Role.query.get(role_id)
     if role is None:
         return jsonify({"ok": False, "message": "Role not found."}), 404
@@ -735,10 +708,6 @@ def toggle_role_route(role_id: int):
     from app.models.rbac import Role
     from app.services.rbac_service import RoleActionError, toggle_role_active
 
-    csrf_error = _check_csrf_or_403()
-    if csrf_error:
-        return csrf_error
-
     role = Role.query.get(role_id)
     if role is None:
         return jsonify({"ok": False, "message": "Role not found."}), 404
@@ -769,10 +738,6 @@ def delete_role_route(role_id: int):
 
     from app.models.rbac import Role
     from app.services.rbac_service import RoleActionError, delete_custom_role
-
-    csrf_error = _check_csrf_or_403()
-    if csrf_error:
-        return csrf_error
 
     role = Role.query.get(role_id)
     if role is None:
