@@ -1,5 +1,17 @@
 """
 DBA Operations Tool - Application Factory
+
+Production deployment assumption (relevant to session-cookie hardening
+in app/config.py): this app is expected to run behind a TLS-terminating
+reverse proxy / load balancer, with gunicorn itself bound to a plain-HTTP
+internal address (per the gunicorn command this repo documents — see
+CLAUDE.md). SESSION_COOKIE_SECURE/REMEMBER_COOKIE_SECURE govern what the
+browser does with the cookie on its own connection to that public
+HTTPS endpoint, which holds regardless of what scheme gunicorn itself
+sees — no ProxyFix/X-Forwarded-Proto handling is required for that flag
+to behave correctly, and none is added here. If a route ever needs an
+accurate request.is_secure/url_for(_external=True) scheme, that is a
+separate, not-yet-needed concern.
 """
 
 import logging
@@ -8,7 +20,7 @@ from logging.handlers import RotatingFileHandler
 
 from flask import Flask
 
-from app.config import get_config
+from app.config import get_config, resolve_secret_key, validate_production_secret_key
 from app.extensions import db
 
 
@@ -17,6 +29,11 @@ def create_app(config_name: str | None = None) -> Flask:
 
     config_object = get_config(config_name)
     app.config.from_object(config_object)
+    # Overwrites whatever (possibly stale — see resolve_secret_key()'s
+    # docstring) SECRET_KEY the class attribute lookup above produced,
+    # with a value read fresh from the environment right now.
+    app.config["SECRET_KEY"] = resolve_secret_key(app.config.get("ENV_NAME"))
+    validate_production_secret_key(app.config.get("ENV_NAME"), app.config["SECRET_KEY"])
 
     _configure_logging(app)
 

@@ -55,8 +55,32 @@ class BaseConfig:
     ENV_NAME = "base"
 
     # --- Flask core -----------------------------------------------------
-    SECRET_KEY = os.environ.get("SECRET_KEY", "change-me-in-.env")
+    # No insecure fallback here, deliberately: a hardcoded default on the
+    # shared base class is exactly how a placeholder value quietly reaches
+    # production. Each environment below states its own SECRET_KEY policy
+    # explicitly; ProductionConfig has none at all (see
+    # validate_production_secret_key(), called from create_app()), which
+    # is what makes an unset/placeholder value fail startup instead of
+    # silently resolving to something usable.
     JSON_SORT_KEYS = False
+
+    # --- Session / remember-me cookie hardening --------------------------
+    # Safe in every environment regardless of HTTP vs HTTPS, so these live
+    # on the base class rather than being repeated per-environment:
+    #   HttpOnly - never readable from JS, blocks session-cookie theft via XSS.
+    #   SameSite=Lax - sent on top-level navigation/GET but not on a
+    #     cross-site POST/fetch, the standard baseline CSRF-defense-in-depth
+    #     cookie attribute (on top of, never instead of, this app's own
+    #     app-wide CSRF token enforcement in app/auth.py).
+    # SESSION_COOKIE_SECURE/REMEMBER_COOKIE_SECURE are NOT set here: a
+    # Secure-flagged cookie is silently dropped by the browser over plain
+    # HTTP, so that one single flag must be environment-specific (True in
+    # ProductionConfig, explicitly False in DevelopmentConfig/TestingConfig)
+    # rather than inherited — see each class below.
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    REMEMBER_COOKIE_HTTPONLY = True
+    REMEMBER_COOKIE_SAMESITE = "Lax"
 
     # --- Inventory database (the tool's own metadata store) -------------
     SQLALCHEMY_DATABASE_URI = _build_sqlalchemy_uri()
@@ -167,17 +191,63 @@ class DevelopmentConfig(BaseConfig):
     ENV_NAME = "development"
     DEBUG = True
     SQLALCHEMY_ECHO = False
+    # SECRET_KEY is deliberately NOT set here as a class attribute (a
+    # class body only runs once, at this module's first import — baking
+    # in os.environ.get("SECRET_KEY") here would freeze whatever value
+    # was present at that moment for the rest of the process, which is
+    # wrong both for a long-lived gunicorn worker whose .env could in
+    # principle differ across restarts and, concretely, for this app's
+    # own test suite, which calls create_app() repeatedly with different
+    # SECRET_KEY env values in one process). See resolve_secret_key()
+    # below, which create_app() calls fresh on every invocation instead —
+    # development's own fallback (a clearly-named, obviously-not-a-real-
+    # secret default) lives there, applied only when nothing real is set.
+    #
+    # Local development is plain HTTP by default (`python run.py`) — a
+    # Secure-flagged cookie would be silently dropped by the browser over
+    # HTTP, breaking login entirely. Explicit, not inherited, and never
+    # reachable in production (ProductionConfig sets True below).
+    SESSION_COOKIE_SECURE = False
+    REMEMBER_COOKIE_SECURE = False
 
 
 class ProductionConfig(BaseConfig):
     ENV_NAME = "production"
     DEBUG = False
+    # No SECRET_KEY class attribute here, for the same freshness reason as
+    # DevelopmentConfig above — resolve_secret_key() applies no fallback
+    # at all for production, so an unset/blank/placeholder value reaches
+    # validate_production_secret_key() (called from create_app()) exactly
+    # as the operator left it, which turns it into a loud startup failure
+    # instead of a silently-insecure running app.
+    #
+    # Production is assumed to sit behind a TLS-terminating reverse proxy
+    # (see create_app()'s docstring note on this) — the browser's own
+    # connection to that public endpoint is HTTPS, which is what the
+    # Secure flag actually governs (browser-to-server, not proxy-to-app),
+    # so this is correct even without a ProxyFix layer in front of Flask.
+    SESSION_COOKIE_SECURE = True
+    REMEMBER_COOKIE_SECURE = True
 
 
 class TestingConfig(BaseConfig):
     ENV_NAME = "testing"
     TESTING = True
     DEBUG = True
+    # SECRET_KEY is resolved by resolve_secret_key() (always
+    # "testing-only-secret-key-not-for-production" for this ENV_NAME,
+    # unconditionally — the one env where even an operator-set
+    # SECRET_KEY env var is deliberately ignored, same determinism
+    # rationale as every other TestingConfig override below). Not a
+    # class attribute here for the same reason noted on
+    # DevelopmentConfig/ProductionConfig above.
+    #
+    # Werkzeug's test client doesn't enforce the browser-side Secure-cookie
+    # semantics either way, but set explicitly for the same reason as
+    # DevelopmentConfig: this value must never be inherited from
+    # ProductionConfig by accident.
+    SESSION_COOKIE_SECURE = False
+    REMEMBER_COOKIE_SECURE = False
     # Tests run against in-memory SQLite so the suite needs no external
     # MySQL/Postgres server and no driver packages installed.
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
@@ -213,6 +283,85 @@ def get_config(config_name: str | None = None):
     Resolve the active config class.
 
     Resolution order: explicit argument -> APP_ENV env var -> 'production'.
+    Unset APP_ENV therefore fails CLOSED to production (the strictest,
+    most-validated config), never to development — an operator who
+    forgets to set APP_ENV gets validate_production_secret_key()'s
+    startup check, not a silently permissive local-dev config.
     """
     name = (config_name or os.environ.get("APP_ENV") or "production").lower()
     return _CONFIG_MAP.get(name, ProductionConfig)
+
+
+# Known placeholder/insecure SECRET_KEY values that must never be accepted
+# in production, checked case-insensitively after stripping whitespace.
+# Includes this file's own former hardcoded default ("change-me-in-.env")
+# and config/.env.example's literal example value, since both are values a
+# real operator could plausibly end up running with if a step was missed.
+_INSECURE_SECRET_KEY_VALUES = {
+    "change-me-in-.env",
+    "replace-with-a-long-random-string",
+    "changeme", "change-me", "change_me",
+    "secret", "dev", "development", "test", "testing",
+    "password", "insecure", "default",
+}
+
+_DEV_SECRET_KEY_FALLBACK = "dev-only-insecure-secret-key-DO-NOT-USE-IN-PRODUCTION"
+_TESTING_SECRET_KEY = "testing-only-secret-key-not-for-production"
+
+
+def resolve_secret_key(env_name: str) -> str | None:
+    """
+    Resolves the effective SECRET_KEY for env_name, reading os.environ
+    fresh on every call rather than relying on a Config class attribute
+    (which is fixed once at this module's first import — see the
+    comments on DevelopmentConfig/ProductionConfig/TestingConfig above
+    for why that would be wrong here). create_app() calls this once,
+    right after app.config.from_object(...), and overwrites
+    app.config["SECRET_KEY"] with the result — the Config classes'
+    SECRET_KEY-related comments describe policy; this function is where
+    that policy actually executes.
+
+    testing: always the same hardcoded value, ignoring any environment
+      SECRET_KEY entirely — deterministic regardless of host/CI.
+    development: the real env var if one is set, else a clearly-named
+      dev-only fallback — never silently falls back to anything
+      production would accept as valid.
+    production (and any other/unrecognized env_name): the real env var,
+      completely unmodified, no fallback — validate_production_secret_key()
+      is what turns a missing/blank/placeholder value into a startup
+      failure; this function itself never second-guesses it.
+    """
+    if env_name == "testing":
+        return _TESTING_SECRET_KEY
+    raw = os.environ.get("SECRET_KEY")
+    if env_name == "development":
+        return raw or _DEV_SECRET_KEY_FALLBACK
+    return raw
+
+
+def validate_production_secret_key(env_name: str, secret_key) -> None:
+    """
+    Fails startup loudly for a production run with a missing, blank, or
+    known-placeholder SECRET_KEY — called from create_app() right after
+    resolve_secret_key() has produced the effective value.
+
+    A no-op for any non-production env_name — development/testing each
+    get their own explicit, intentional SECRET_KEY policy from
+    resolve_secret_key() instead.
+
+    Never includes the actual configured value in the raised error,
+    regardless of what it is — only whether it's missing/blank/a
+    placeholder, which is enough for an operator to fix it without this
+    error itself becoming a secret-exposure vector in a log/traceback.
+    """
+    if env_name != "production":
+        return
+    normalized = (secret_key or "").strip()
+    if not normalized or normalized.lower() in _INSECURE_SECRET_KEY_VALUES:
+        raise RuntimeError(
+            "Refusing to start: SECRET_KEY is not set, or is set to a known "
+            "placeholder/insecure value, while running in production "
+            "(APP_ENV=production). Set a real, random SECRET_KEY in the "
+            "environment before starting the application, e.g.: "
+            "python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
