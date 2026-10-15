@@ -164,6 +164,19 @@ def _deny_unauthorized(message: str):
     return redirect(url_for("dashboard.index"))
 
 
+# Permission keys audited as rbac.unauthorized_attempt when denied --
+# RBAC administration/viewing and app-settings management, the keys an
+# attacker or insider would specifically probe to escalate privilege or
+# read/change tool-wide configuration. Verified against the exact keys
+# in app/rbac_v2_seed.py's catalog and this app's current
+# permission_required() call sites (app/modules/admin/routes.py,
+# app/modules/settings/routes.py) -- no separate "settings.view" key
+# exists, so settings.manage alone covers that surface.
+_UNAUTHORIZED_ATTEMPT_AUDITED_PERMISSIONS = frozenset({
+    "rbac.view", "rbac.manage", "settings.manage",
+})
+
+
 def permission_required(permission_key: str):
     """
     RBAC V2 (Phase 3A) — gate a route on a specific permission key
@@ -209,6 +222,19 @@ def permission_required(permission_key: str):
                     "Permission denied: user=%s permission=%s method=%s path=%s",
                     current_user.username, permission_key, request.method, request.path,
                 )
+                if permission_key in _UNAUTHORIZED_ATTEMPT_AUDITED_PERMISSIONS:
+                    # Scoped to a small allowlist of security-sensitive
+                    # keys (RBAC administration/viewing, app settings) --
+                    # NOT raised for every permission_required() denial in
+                    # the app, which would be noise, not signal. Standalone
+                    # (own commit, never raises): a denial must always
+                    # still deny even if this audit write fails.
+                    from app.services.audit_service import record_standalone_security_event
+                    record_standalone_security_event(
+                        "rbac.unauthorized_attempt", "denied",
+                        actor_user_id=current_user.id, actor_username=current_user.username,
+                        detail_fields={"permission_key": permission_key, "endpoint": request.endpoint},
+                    )
                 return _deny_unauthorized("You don't have permission to do that.")
 
             return fn(*args, **kwargs)
@@ -341,7 +367,19 @@ def login():
 
         if user and user.is_active and user.check_password(password):
             from datetime import datetime
+
+            from app.services.audit_service import record_security_critical_event
             user.last_login = datetime.utcnow()
+            # Coupled with the last_login commit below, per the approved
+            # Phase 2 contract: if this commit fails, the audit row and
+            # the last_login update both roll back together, and
+            # login_user() never runs -- a successful login is never
+            # reported as successful if its audit record failed to write.
+            record_security_critical_event(
+                "auth.login.success", "success",
+                actor_user_id=user.id, actor_username=user.username,
+                detail_fields={"remember": remember},
+            )
             db.session.commit()
             login_user(user, remember=remember)
             next_page = request.args.get("next") or url_for("dashboard.index")
@@ -352,8 +390,26 @@ def login():
 
         if user and not user.is_active:
             error = "Your account is inactive. Contact an administrator."
+            _failure_reason = "inactive_account"
         else:
             error = "Invalid username or password."
+            _failure_reason = "unknown_user" if user is None else "invalid_password"
+
+        if request.method == "POST":
+            # Standalone (own commit, never raises) -- a failed login has
+            # already failed from the user's perspective; there is
+            # nothing to fail closed WITH. The audit record (which
+            # username was tried, and why) is for an admin reviewing the
+            # log later, never reflected back into this response, so it
+            # changes nothing about the anti-enumeration behavior above:
+            # `error` and this request's timing/shape are identical
+            # whether the username exists or not.
+            from app.services.audit_service import record_standalone_security_event
+            record_standalone_security_event(
+                "auth.login.failure", "failure",
+                actor_user_id=None, actor_username=None,
+                detail_fields={"submitted_username": username, "reason": _failure_reason},
+            )
 
     return render_template("auth/login.html", error=error)
 
@@ -361,6 +417,15 @@ def login():
 @auth_bp.route("/logout")
 @login_required
 def logout():
+    # Captured before logout_user() clears current_user, standalone (own
+    # commit, never raises) per the approved Phase 2 contract -- a logout
+    # must always succeed from the user's perspective even if the audit
+    # write fails.
+    from app.services.audit_service import record_standalone_security_event
+    record_standalone_security_event(
+        "auth.logout", "success",
+        actor_user_id=current_user.id, actor_username=current_user.username,
+    )
     logout_user()
     return redirect(url_for("auth.login"))
 
@@ -394,6 +459,14 @@ def forgot_password():
                 user.reset_token = secrets.token_urlsafe(32)
                 ttl = _reset_token_ttl()
                 user.reset_token_expiry = now + ttl
+                # Coupled with the commit above: if the audit write fails,
+                # the token issuance rolls back too, so no reset link is
+                # ever sent for a request that failed to audit.
+                from app.services.audit_service import record_security_critical_event
+                record_security_critical_event(
+                    "auth.password_reset.requested", "success",
+                    actor_user_id=user.id, actor_username=user.username,
+                )
                 db.session.commit()
 
                 reset_url = _build_trusted_url(url_for("auth.reset_password", token=user.reset_token))
@@ -408,6 +481,12 @@ def forgot_password():
                                    user.username, result.skipped_reason or result.error)
             else:
                 logger.warning("Password reset rate limit hit for %s", user.username)
+                from app.services.audit_service import record_security_critical_event
+                record_security_critical_event(
+                    "auth.password_reset.requested", "denied",
+                    actor_user_id=user.id, actor_username=user.username,
+                    detail_fields={"reason": "rate_limited"},
+                )
                 db.session.commit()
 
         # Always the same response, whether the email matched a real,
@@ -445,6 +524,11 @@ def reset_password(token):
         # reset the password a second time.
         user.reset_token = None
         user.reset_token_expiry = None
+        from app.services.audit_service import record_security_critical_event
+        record_security_critical_event(
+            "auth.password_reset.completed", "success",
+            actor_user_id=user.id, actor_username=user.username,
+        )
         db.session.commit()
         flash("Your password has been reset. Sign in with your new password.", "success")
         return redirect(url_for("auth.login"))
@@ -479,6 +563,11 @@ def change_password():
         # a user can only ever reach this branch as themselves, there is
         # no user-id/username input anywhere on this form to tamper with.
         current_user.set_password(new_password)
+        from app.services.audit_service import record_security_critical_event
+        record_security_critical_event(
+            "auth.password_changed", "success",
+            actor_user_id=current_user.id, actor_username=current_user.username,
+        )
         db.session.commit()
         flash("Your password has been changed.", "success")
         return redirect(url_for("settings.index"))

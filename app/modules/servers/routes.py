@@ -125,6 +125,14 @@ def create_server():
             db.session.add(server)
             db.session.commit()
             logger.info("Created server '%s' in project_id=%s", server.name, server.project_id)
+
+            from app.services.audit_service import record_event
+            record_event(
+                "server.created", "success",
+                target_type="Server", target_id=server.id, target_label=server.name,
+                detail_fields={"name": server.name, "hostname": server.hostname,
+                              "port": server.port, "db_type": server.db_type.value},
+            )
             flash(f"Server '{server.name}' added.", "success")
             return redirect(url_for("servers.list_servers"))
         except Exception:
@@ -158,6 +166,15 @@ def edit_server(server_id: int):
                 roles=_enum_choices(ServerRole), services=_services_for_dropdown(),
             )
 
+        old = {
+            "project_id": server.project_id, "name": server.name,
+            "environment": server.environment, "db_type": server.db_type, "role": server.role,
+            "hostname": server.hostname, "ip_address": server.ip_address, "port": server.port,
+            "username": server.username, "location": server.location, "tags": server.tags,
+            "owner": server.owner, "notes": server.notes, "pmm_node_name": server.pmm_node_name,
+            "is_docker": server.is_docker, "is_active": server.is_active,
+            "service_id": server.service_id,
+        }
         try:
             server.project_id = int(form["project_id"])
             server.name = form["name"].strip()
@@ -180,11 +197,23 @@ def edit_server(server_id: int):
             # Only re-encrypt if a new password was actually entered -
             # leaving it blank on edit keeps the existing stored password.
             new_password = form.get("password", "")
+            password_changed = bool(new_password)
             if new_password:
                 server.password = new_password
 
             db.session.commit()
             logger.info("Updated server id=%s", server_id)
+
+            changed_fields = [k for k, v in old.items() if getattr(server, k) != v]
+            if password_changed:
+                changed_fields.append("password")  # flag only -- never the value
+            if changed_fields:
+                from app.services.audit_service import record_event
+                record_event(
+                    "server.edited", "success",
+                    target_type="Server", target_id=server.id, target_label=server.name,
+                    detail_fields={"name": server.name, "changed_fields": changed_fields},
+                )
             flash(f"Server '{server.name}' updated.", "success")
             return redirect(url_for("servers.list_servers"))
         except Exception:
@@ -208,6 +237,13 @@ def delete_server(server_id: int):
         db.session.delete(server)
         db.session.commit()
         logger.info("Deleted server '%s' (id=%s)", name, server_id)
+
+        from app.services.audit_service import record_event
+        record_event(
+            "server.deleted", "success",
+            target_type="Server", target_id=server_id, target_label=name,
+            detail_fields={"name": name},
+        )
         flash(f"Server '{name}' deleted.", "success")
     except Exception:
         db.session.rollback()
@@ -268,6 +304,19 @@ def export_schema_diff_config(server_id: int):
         "out_dir": str(project_dir(server.project.name)),
         "options": {},
     }
+    # security_critical, standalone (no coupled mutation -- this route is
+    # read-only): a real decrypted credential is about to leave the
+    # system as a downloadable file, so this must be recorded regardless
+    # of anything else, but there's nothing to fail closed WITH. Logged
+    # with the server name only -- never the config dict itself, which
+    # contains the plaintext password.
+    from app.services.audit_service import record_standalone_security_event
+    record_standalone_security_event(
+        "server.credentials_exported", "success",
+        target_type="Server", target_id=server.id, target_label=server.name,
+        detail_fields={"server_name": server.name},
+    )
+
     resp = Response(json.dumps(config, indent=2), mimetype="application/json")
     filename = f"{server.project.name}-{env_display}-{server.service.name}.json".replace(" ", "_")
     resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'

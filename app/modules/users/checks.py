@@ -25,19 +25,22 @@ MYSQL_WARNING = {"grant option", "process", "reload", "all privileges",
 
 def check_mysql_users(server, connect_timeout: int, query_timeout: int) -> dict:
     import pymysql
+    from app.services.db_connection_audit import audited_connection
+
     result = {"ok": False, "message": "", "users": [], "engine": "mysql"}
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password or "",
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "user_privilege_audit"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password or "",
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         with conn.cursor() as cur:
             # Full user list with metadata
             cur.execute("""
@@ -164,17 +167,27 @@ def check_mongodb_users(server, connect_timeout: int, query_timeout: int) -> dic
     MONGO_WARNING = {"readwriteanydatabase", "readanydatabase",
                      "backupmanager", "hostmanager"}
 
+    from app.services.db_connection_audit import audited_connection
+
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=max(query_timeout, 15) * 1000,
-            directConnection=True,
-        )
+        # A dedicated ping (same already-open socket, not a second
+        # connection) confirms liveness separately from the usersInfo
+        # command below, which already distinguishes "unauthorized" (a
+        # permission concern, not a connection failure) from a true
+        # connect/auth problem -- wrapping construction+usersInfo
+        # together would misreport that distinction.
+        with audited_connection(server, "mongodb", "user_privilege_audit"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=max(query_timeout, 15) * 1000,
+                directConnection=True,
+            )
+            client.admin.command("ping")
         try:
             info = client.admin.command({"usersInfo": 1, "showPrivileges": False,
                                          "showCredentials": False})
@@ -230,18 +243,21 @@ def check_mongodb_users(server, connect_timeout: int, query_timeout: int) -> dic
 def check_postgresql_users(server, connect_timeout: int, query_timeout: int) -> dict:
     import psycopg2
     import psycopg2.extras
+    from app.services.db_connection_audit import audited_connection
+
     result = {"ok": False, "message": "", "users": [], "engine": "postgresql"}
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password or "",
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "user_privilege_audit"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password or "",
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("""

@@ -133,6 +133,17 @@ def kill_query():
     result = kill_single(server, thread_id, kill_mode, connect_timeout, query_timeout)
     logger.info("Kill: server_id=%s thread=%s mode=%s ok=%s",
                 server_id, thread_id, kill_mode, result.get("ok"))
+
+    # administrative tier, best-effort: the kill itself already happened
+    # (or failed) against the remote server by the time we get here --
+    # this just records the outcome, never SQL text (kill_single/killer.py
+    # only ever handle a thread/connection id, never the query body).
+    from app.services.audit_service import record_event
+    record_event(
+        "query_monitor.kill", "success" if result.get("ok") else "failure",
+        target_type="Server", target_id=server.id, target_label=server.name,
+        detail_fields={"server_name": server.name, "thread_id": thread_id, "kill_mode": kill_mode},
+    )
     return jsonify(result)
 
 
@@ -181,4 +192,11 @@ def bulk_kill():
     result = bulk_kill_mysql(server, thread_ids, connect_timeout, query_timeout, kill_mode)
     logger.info("Bulk kill: server_id=%s count=%s killed=%s",
                 server_id, len(thread_ids), result.get("killed_count"))
+
+    from app.services.audit_service import record_event
+    record_event(
+        "query_monitor.bulk_kill", "success" if result.get("ok") else "failure",
+        target_type="Server", target_id=server.id, target_label=server.name,
+        detail_fields={"server_name": server.name, "count": len(thread_ids)},
+    )
     return jsonify(result)

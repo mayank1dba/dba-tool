@@ -33,6 +33,7 @@ MODULE_ORDER = [
     ("users_privileges", "Users & Privileges", "ti ti-users"),
     ("rbac", "RBAC", "ti ti-shield-lock"),
     ("settings", "Settings", "ti ti-settings"),
+    ("audit", "Audit History", "ti ti-history"),
 ]
 
 # Permission-key suffix -> short action label. Covers every suffix

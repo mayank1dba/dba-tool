@@ -69,21 +69,24 @@ def check_mysql(server, connect_timeout: int, query_timeout: int,
                 user_filter: str = "", db_filter: str = "") -> dict:
     import pymysql
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["db_type"] = "mysql"
     started = time.monotonic()
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "query_monitor_list"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
 
         with conn.cursor() as cur:
             # --- Lock wait times from InnoDB ---
@@ -294,20 +297,23 @@ def check_postgresql(server, connect_timeout: int, query_timeout: int,
     import psycopg2
     import psycopg2.extras
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["db_type"] = "postgresql"
     started = time.monotonic()
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "query_monitor_list"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
 
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
@@ -438,21 +444,31 @@ def check_mongodb(server, connect_timeout: int, query_timeout: int,
                   user_filter: str = "", db_filter: str = "") -> dict:
     from pymongo import MongoClient
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["db_type"] = "mongodb"
     started = time.monotonic()
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,
-        )
+        # A dedicated ping (not a second connection -- the same already-
+        # open socket) confirms liveness right after construction, kept
+        # OUTSIDE the existing aggregate-with-fallback-to-command logic
+        # below so a permission error on $currentOp (a query-level
+        # concern the existing code already handles via its own fallback)
+        # can never be misreported as a connection failure.
+        with audited_connection(server, "mongodb", "query_monitor_list"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,
+            )
+            client.admin.command("ping")
 
         try:
             pipeline = [
@@ -660,18 +676,20 @@ def _mongo_op_display(op: dict) -> str:
 def preview_bulk_kill_mysql(server, connect_timeout, query_timeout,
                              state, min_time, user, host, db, command):
     import pymysql
+    from app.services.db_connection_audit import audited_connection
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "bulk_kill_preview"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         sql = ("SELECT id, user, host, db, command, time, state, info "
                "FROM information_schema.processlist WHERE id != CONNECTION_ID()")
         params = []

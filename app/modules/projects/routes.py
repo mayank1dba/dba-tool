@@ -76,6 +76,17 @@ def create_project():
             db.session.commit()
             logger.info("Created project '%s'", name)
 
+            # administrative tier, best-effort: the project is already
+            # committed above, so a failure here only loses the audit
+            # row, never the business action -- see
+            # app/services/audit_service.py's record_event() docstring.
+            from app.services.audit_service import record_event
+            record_event(
+                "project.created", "success",
+                target_type="Project", target_id=project.id, target_label=project.name,
+                detail_fields={"name": project.name},
+            )
+
             # Skip under TESTING: the test suite creates real Project rows
             # against an in-memory DB that's discarded after each test, but
             # a mkdir() is a real filesystem side effect that wouldn't be —
@@ -119,6 +130,8 @@ def edit_project(project_id: int):
             flash(f"Another project is already named '{name}'.", "danger")
             return render_template("projects/form.html", project=project, form=request.form)
 
+        old_name, old_description, old_owner, old_is_active = (
+            project.name, project.description, project.owner, project.is_active)
         try:
             project.name = name
             project.description = description or None
@@ -126,6 +139,19 @@ def edit_project(project_id: int):
             project.is_active = is_active
             db.session.commit()
             logger.info("Updated project id=%s", project_id)
+
+            changed_fields = []
+            if project.name != old_name: changed_fields.append("name")
+            if project.description != old_description: changed_fields.append("description")
+            if project.owner != old_owner: changed_fields.append("owner")
+            if project.is_active != old_is_active: changed_fields.append("is_active")
+            if changed_fields:
+                from app.services.audit_service import record_event
+                record_event(
+                    "project.edited", "success",
+                    target_type="Project", target_id=project.id, target_label=project.name,
+                    detail_fields={"name": project.name, "changed_fields": changed_fields},
+                )
             flash(f"Project '{name}' updated.", "success")
             return redirect(url_for("projects.list_projects"))
         except Exception:
@@ -145,6 +171,13 @@ def delete_project(project_id: int):
         db.session.delete(project)
         db.session.commit()
         logger.info("Deleted project '%s' (id=%s)", name, project_id)
+
+        from app.services.audit_service import record_event
+        record_event(
+            "project.deleted", "success",
+            target_type="Project", target_id=project_id, target_label=name,
+            detail_fields={"name": name},
+        )
         flash(f"Project '{name}' deleted.", "success")
     except Exception:
         db.session.rollback()

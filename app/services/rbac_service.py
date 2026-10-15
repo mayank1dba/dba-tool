@@ -126,6 +126,13 @@ def create_custom_role(display_name: str, description: str | None, is_active: bo
             if perm:
                 db.session.add(RolePermission(role_id=role.id, permission_id=perm.id,
                                               granted_by_id=actor.id))
+
+    from app.services.audit_service import record_security_critical_event
+    record_security_critical_event(
+        "rbac.role.created", "success",
+        target_type="Role", target_id=role.id, target_label=role.display_name,
+        detail_fields={"role_key": role.key, "display_name": role.display_name},
+    )
     db.session.commit()
     return role
 
@@ -136,9 +143,23 @@ def update_role_metadata(role: Role, display_name: str, description: str | None,
     key is never touched — immutable after creation (see unique_role_key)."""
     if role.is_system:
         raise RoleActionError("System roles cannot be edited here.")
+
+    old_display_name, old_description, old_is_active = role.display_name, role.description, role.is_active
     role.display_name = _validate_display_name(display_name)
     role.description = _validate_description(description)
     role.is_active = bool(is_active)
+
+    changed_fields = []
+    if role.display_name != old_display_name: changed_fields.append("display_name")
+    if role.description != old_description: changed_fields.append("description")
+    if role.is_active != old_is_active: changed_fields.append("is_active")
+    if changed_fields:
+        from app.services.audit_service import record_security_critical_event
+        record_security_critical_event(
+            "rbac.role.edited", "success",
+            target_type="Role", target_id=role.id, target_label=role.display_name,
+            detail_fields={"role_key": role.key, "changed_fields": changed_fields},
+        )
     db.session.commit()
 
 
@@ -150,6 +171,13 @@ def toggle_role_active(role: Role) -> bool:
     if role.is_system:
         raise RoleActionError("System roles cannot be deactivated.")
     role.is_active = not role.is_active
+
+    from app.services.audit_service import record_security_critical_event
+    record_security_critical_event(
+        "rbac.role.edited", "success",
+        target_type="Role", target_id=role.id, target_label=role.display_name,
+        detail_fields={"role_key": role.key, "changed_fields": ["is_active"]},
+    )
     db.session.commit()
     return role.is_active
 
@@ -176,5 +204,13 @@ def delete_custom_role(role: Role) -> None:
         raise RoleActionError(
             f"This role is assigned to {assigned} {people}. "
             f"Reassign {them} before deleting it.")
+
+    role_id, role_key, role_label = role.id, role.key, role.display_name
     db.session.delete(role)
+    from app.services.audit_service import record_security_critical_event
+    record_security_critical_event(
+        "rbac.role.deleted", "success",
+        target_type="Role", target_id=role_id, target_label=role_label,
+        detail_fields={"role_key": role_key},
+    )
     db.session.commit()

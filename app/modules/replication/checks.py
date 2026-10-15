@@ -105,20 +105,23 @@ def check_mysql_replication(server, connect_timeout: int, query_timeout: int) ->
     import pymysql
     from app.models.server import ServerRole
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "replication_check"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         with conn.cursor() as cur:
             if server.role in (ServerRole.PRIMARY, ServerRole.MASTER):
                 result["view"] = "primary"
@@ -389,19 +392,22 @@ def check_postgresql_replication(server, connect_timeout: int, query_timeout: in
     import psycopg2.extras
     from app.models.server import ServerRole
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "replication_check"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             if server.role in (ServerRole.PRIMARY, ServerRole.MASTER):
@@ -515,23 +521,25 @@ def check_mongodb_replication(server, connect_timeout: int, query_timeout: int) 
     """
     from pymongo import MongoClient
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["view"] = "replicaset"
     started = time.monotonic()
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,
-        )
-
-        status_doc = client.admin.command("replSetGetStatus")
+        with audited_connection(server, "mongodb", "replication_check"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,
+            )
+            status_doc = client.admin.command("replSetGetStatus")
         ss          = client.admin.command("serverStatus")
         members     = status_doc.get("members", [])
 

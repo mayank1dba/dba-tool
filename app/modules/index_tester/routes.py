@@ -48,6 +48,7 @@ import time
 from datetime import datetime
 
 from flask import Blueprint, Response, current_app, jsonify, render_template, request
+from flask_login import current_user
 
 from app.auth import permission_required
 from app.extensions import db
@@ -173,6 +174,13 @@ def api_create_server():
         server.password = password
         db.session.add(server)
         db.session.commit()
+
+        from app.services.audit_service import record_event
+        record_event(
+            "index_impact.manage_target_created", "success",
+            target_type="LoadTestServer", target_id=server.id, target_label=server.name,
+            detail_fields={"name": server.name, "engine": server.engine},
+        )
         return jsonify({"id": server.id}), 201
     except Exception as exc:  # noqa: BLE001
         db.session.rollback()
@@ -185,8 +193,16 @@ def api_create_server():
 def api_delete_server(server_id):
     server = LoadTestServer.query.get_or_404(server_id)
     try:
+        name = server.name
         db.session.delete(server)
         db.session.commit()
+
+        from app.services.audit_service import record_event
+        record_event(
+            "index_impact.manage_target_deleted", "success",
+            target_type="LoadTestServer", target_id=server_id, target_label=name,
+            detail_fields={"name": name},
+        )
         return jsonify({"deleted": True})
     except Exception as exc:  # noqa: BLE001
         db.session.rollback()
@@ -401,12 +417,37 @@ def api_start():
         logger.exception("Failed to create run")
         return jsonify({"error": f"Could not create run: {exc}"}), 500
 
+    # Administrative tier, best-effort, fired here (not from inside
+    # _execute_run): this records the run being ACCEPTED, not its
+    # eventual pass/fail.
+    from app.services.audit_service import record_event
+    record_event(
+        "index_impact.run_started", "success",
+        target_type="Server", target_id=server.id, target_label=server.name,
+        detail_fields={"server_name": server.name, "run_id": run.id},
+    )
+
+    # Phase 6b: create_index/get_explain/schema-read inside _execute_run's
+    # thread each record their own db_connection.* event -- captured here,
+    # while still in a real request (flask.g/request/current_user don't
+    # exist inside that thread), and threaded through explicitly, exactly
+    # like `app_obj` itself already is.
+    from app.services.audit_service import get_correlation_id
+    correlation_id = get_correlation_id()
+    actor_user_id = current_user.id
+    actor_username = current_user.username
+
     app_obj = current_app._get_current_object()
-    threading.Thread(target=_execute_run, args=(app_obj, run.id), daemon=True).start()
+    threading.Thread(
+        target=_execute_run,
+        args=(app_obj, run.id, correlation_id, actor_user_id, actor_username),
+        daemon=True,
+    ).start()
     return jsonify({"run_id": run.id}), 201
 
 
-def _execute_run(app, run_id: int) -> None:
+def _execute_run(app, run_id: int, correlation_id: str | None = None,
+                 actor_user_id: int | None = None, actor_username: str | None = None) -> None:
     with app.app_context():
         run = LoadTestRun.query.get(run_id)
         if not run:
@@ -422,8 +463,11 @@ def _execute_run(app, run_id: int) -> None:
             run.status = "running"
             db.session.commit()
 
-            before = runner.run_phase(run, "before", abort_event=abort_event)
-            _attach_explain(runner, run, before)
+            before = runner.run_phase(run, "before", abort_event=abort_event,
+                                      correlation_id=correlation_id,
+                                      actor_user_id=actor_user_id, actor_username=actor_username)
+            _attach_explain(runner, run, before, correlation_id=correlation_id,
+                           actor_user_id=actor_user_id, actor_username=actor_username)
             run.before_results = json.dumps(before.to_dict(), default=str)
             db.session.commit()
             if abort_event.is_set() or before.aborted:
@@ -432,7 +476,9 @@ def _execute_run(app, run_id: int) -> None:
 
             run.after_results = json.dumps({"_progress": {"phase": "creating_index", "elapsed_seconds": 0}})
             db.session.commit()
-            success, build_seconds, size_mb, index_error = runner.create_index(run)
+            success, build_seconds, size_mb, index_error = runner.create_index(
+                run, correlation_id=correlation_id,
+                actor_user_id=actor_user_id, actor_username=actor_username)
             run.index_build_seconds = build_seconds
             run.index_size_mb = size_mb
             if not success:
@@ -444,8 +490,11 @@ def _execute_run(app, run_id: int) -> None:
                 _finish(run, "aborted")
                 return
 
-            after = runner.run_phase(run, "after", abort_event=abort_event)
-            _attach_explain(runner, run, after)
+            after = runner.run_phase(run, "after", abort_event=abort_event,
+                                     correlation_id=correlation_id,
+                                     actor_user_id=actor_user_id, actor_username=actor_username)
+            _attach_explain(runner, run, after, correlation_id=correlation_id,
+                           actor_user_id=actor_user_id, actor_username=actor_username)
             run.after_results = json.dumps(after.to_dict(), default=str)
             if abort_event.is_set() or after.aborted:
                 _finish(run, "aborted")
@@ -463,7 +512,9 @@ def _execute_run(app, run_id: int) -> None:
             watcher.stop()
 
 
-def _attach_explain(runner: LoadRunner, run: LoadTestRun, phase_result) -> None:
+def _attach_explain(runner: LoadRunner, run: LoadTestRun, phase_result,
+                    correlation_id: str | None = None,
+                    actor_user_id: int | None = None, actor_username: str | None = None) -> None:
     """Mutates phase_result.benchmark in place to add explain_plan and
     rows_examined — a single one-shot EXPLAIN after the phase's load
     finishes, not repeated per benchmark-query execution during the load
@@ -474,6 +525,7 @@ def _attach_explain(runner: LoadRunner, run: LoadTestRun, phase_result) -> None:
     explain_text = runner.get_explain(
         server, run.benchmark_query, database=run.database_name,
         collection=run.table_name if server.engine == "mongodb" else None,
+        correlation_id=correlation_id, actor_user_id=actor_user_id, actor_username=actor_username,
     )
     phase_result.benchmark["explain_plan"] = explain_text
     phase_result.benchmark["rows_examined"] = runner.extract_rows_examined(server.engine, explain_text)
@@ -493,6 +545,13 @@ def api_abort_run(run_id):
         return jsonify({"error": f"Run is already {run.status} — nothing to abort."}), 400
     run.status = "aborted"
     db.session.commit()
+
+    from app.services.audit_service import record_event
+    record_event(
+        "index_impact.run_aborted", "success",
+        target_type="LoadTestRun", target_id=run.id,
+        detail_fields={"run_id": run.id},
+    )
     return jsonify({"aborted": True})
 
 

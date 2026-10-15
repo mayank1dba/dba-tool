@@ -61,15 +61,17 @@ def get_connection_details(server, connect_timeout: int, query_timeout: int) -> 
 
 def _mysql_connections(server, connect_timeout, query_timeout) -> dict:
     import pymysql
+    from app.services.db_connection_audit import audited_connection
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port, user=server.username, password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout, write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "connection_detail_view"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port, user=server.username, password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout, write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         with conn.cursor() as cur:
             cur.execute("SELECT user, host, command, db, state FROM information_schema.processlist")
             rows = cur.fetchall()
@@ -107,14 +109,16 @@ def _mysql_connections(server, connect_timeout, query_timeout) -> dict:
 def _pg_connections(server, connect_timeout, query_timeout) -> dict:
     import psycopg2
     import psycopg2.extras
+    from app.services.db_connection_audit import audited_connection
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port, user=server.username, password=server.password,
-            dbname="postgres", connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "connection_detail_view"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port, user=server.username, password=server.password,
+                dbname="postgres", connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("""
@@ -157,23 +161,29 @@ def _pg_connections(server, connect_timeout, query_timeout) -> dict:
 
 def _mongo_connections(server, connect_timeout, query_timeout) -> dict:
     from pymongo import MongoClient
+    from app.services.db_connection_audit import audited_connection
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None, password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=max(query_timeout, 30) * 1000,
-            directConnection=True,
-        )
+        # MongoClient(...) is lazy -- wrap construction AND the existing
+        # $currentOp call together, since that aggregate is what actually
+        # confirms the node is reachable (same reasoning as
+        # health/checks.py::check_mongodb).
+        with audited_connection(server, "mongodb", "connection_detail_view"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None, password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=max(query_timeout, 30) * 1000,
+                directConnection=True,
+            )
 
-        # idleConnections:true is the key — without it only active ops show.
-        ops = list(client.admin.aggregate([
-            {"$currentOp": {"allUsers": True, "idleConnections": True,
-                            "idleSessions": True}}
-        ]))
+            # idleConnections:true is the key — without it only active ops show.
+            ops = list(client.admin.aggregate([
+                {"$currentOp": {"allUsers": True, "idleConnections": True,
+                                "idleSessions": True}}
+            ]))
 
         series, exact, users, states, apps = (Counter() for _ in range(5))
         internal = 0

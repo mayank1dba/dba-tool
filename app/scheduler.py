@@ -12,6 +12,75 @@ Current jobs:
   log_manual_cleanup  — delete Log Insight Manually diagnostic reports
                         (logs/.meta/*) older than LOG_MANUAL_RETENTION_DAYS
                         (default 30, set in .env). Runs at 03:15 every night.
+  audit_log_cleanup   — delete expired audit_logs rows per
+                        app/services/audit_retention.py's tiered
+                        retention policy. Runs at 03:30 every night.
+                        Unlike the two jobs above, this job is safe to
+                        fire from all 4 gunicorn workers simultaneously:
+                        it takes a PostgreSQL advisory lock before doing
+                        anything, so only one worker's attempt actually
+                        proceeds per scheduled firing. See "Multi-worker
+                        correctness" below for why the other two jobs
+                        don't have this guarantee and this one needed it.
+  auth_pattern_detection — Phase 6a: detects a new source IP for a
+                        DBA_TOOL user and repeated login failures from
+                        one IP, over Category A (this tool's own login
+                        history) ONLY -- see
+                        app/services/auth_pattern_detection.py's own
+                        docstring. Runs every 5 minutes (an IntervalTrigger,
+                        not a nightly CronTrigger like the three jobs
+                        above): a repeated-failure/brute-force detector
+                        that only ever runs once a night would be close
+                        to useless for its actual purpose. Same
+                        advisory-lock cross-process safety as
+                        audit_log_cleanup, using its OWN distinct
+                        reserved key.
+  connection_rollup   — Phase 6c Batch 1: rolls up Category B data
+                        (DBA_TOOL -> customer-DB connection telemetry,
+                        already captured since Phase 6b) into hourly
+                        per-server counts for a later batch's baseline/
+                        anomaly detectors -- see app/services/
+                        connection_rollup.py's own docstring. Registered
+                        ONLY when CONNECTION_ROLLUP_ENABLED=true (default
+                        false -- ships dormant until explicitly enabled).
+                        Runs every 15 minutes. No detectors read this
+                        data yet in Batch 1; this job only maintains
+                        connection_hourly_stats. Same advisory-lock
+                        cross-process safety as the two jobs above, using
+                        its OWN third distinct reserved key.
+  connection_pattern_detection — Phase 6c Batch 2+3+4: detects (a) a
+                        genuinely new operation_category for a registered
+                        server, (b) repeated connection failures within a
+                        configurable window, and (c) an hourly connection-
+                        volume spike against each server's own historical
+                        baseline (from Batch 1's connection_hourly_stats
+                        rollup), all over Category B (DBA_TOOL ->
+                        customer-DB connection telemetry) ONLY -- see
+                        app/services/connection_pattern_detection.py's
+                        own docstring. Registered ONLY when
+                        CONNECTION_PATTERN_DETECTION_ENABLED=true (default
+                        false -- ships dormant, independent of the
+                        connection_rollup flag above; neither flag
+                        implies the other). Runs every 15 minutes. Same
+                        advisory-lock cross-process safety as the three
+                        jobs above, using its OWN fourth distinct
+                        reserved key (shared by all three detectors -- one
+                        job, one lock, one run covers all three).
+
+Multi-worker correctness: this app runs `gunicorn -w 4` (per CLAUDE.md),
+so each worker is an independent OS process with its own
+BackgroundScheduler instance and its own _scheduler module-level global
+below — that singleton guards against duplicate jobs WITHIN one process
+only. slow_log_cleanup and log_manual_cleanup have no cross-process
+coordination at all, so they already run redundantly 4x every night
+today (confirmed via `ps -ef | grep gunicorn`, a real pre-existing
+behavior, not yet fixed — both jobs are naturally idempotent re-deletes
+of already-gone files, so the redundancy is wasted work, not a
+correctness bug). audit_log_cleanup does NOT get to rely on that same
+assumption (it deletes database rows, where redundant concurrent
+DELETEs are a real contention/correctness risk, not just wasted work),
+so it is the first job here to add real cross-process coordination —
+see app/services/audit_retention.py's own docstring for exactly how.
 
 Adding a new job:
   1. Write a function that accepts no arguments.
@@ -25,6 +94,7 @@ import time as _time
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +180,39 @@ def _do_log_manual_cleanup(app) -> None:
         )
 
 
+def _do_audit_log_cleanup(app) -> None:
+    """Delete expired audit_logs rows per the tiered retention policy.
+    See app/services/audit_retention.py for the full implementation --
+    this is just the scheduler's entry point into it."""
+    from app.services.audit_retention import run_audit_log_cleanup
+    run_audit_log_cleanup(app, dry_run=False)
+
+
+def _do_auth_pattern_detection(app) -> None:
+    """New-source-IP + repeated-auth-failure detection over Category A
+    (DBA_TOOL's own login history) only. See
+    app/services/auth_pattern_detection.py for the full implementation."""
+    from app.services.auth_pattern_detection import run_auth_pattern_detection
+    run_auth_pattern_detection(app, dry_run=False)
+
+
+def _do_connection_rollup(app) -> None:
+    """Hourly rollup of Category B connection telemetry (DBA_TOOL ->
+    customer-DB connections) into connection_hourly_stats. See
+    app/services/connection_rollup.py for the full implementation."""
+    from app.services.connection_rollup import run_connection_rollup
+    run_connection_rollup(app, dry_run=False)
+
+
+def _do_connection_pattern_detection(app) -> None:
+    """New-operation-category, repeated-connection-failure, and
+    connection-volume-spike detection, all over Category B (DBA_TOOL ->
+    customer-DB connection telemetry) only. See app/services/
+    connection_pattern_detection.py for the full implementation."""
+    from app.services.connection_pattern_detection import run_connection_pattern_detection
+    run_connection_pattern_detection(app, dry_run=False)
+
+
 # ── Scheduler lifecycle ──────────────────────────────────────────────
 
 def init_scheduler(app) -> None:
@@ -147,6 +250,61 @@ def init_scheduler(app) -> None:
         replace_existing=True,
         misfire_grace_time=3600,
     )
+
+    # Audit-log retention cleanup: nightly at 03:30 server time (offset
+    # from the two jobs above so they don't all hit the DB/disk at once).
+    _scheduler.add_job(
+        func=lambda: _do_audit_log_cleanup(app),
+        trigger=CronTrigger(hour=3, minute=30),
+        id="audit_log_cleanup",
+        name="Audit log retention cleanup",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+    # Auth pattern detection: every 5 minutes -- a brute-force/repeated-
+    # failure detector that only ran once a night would be close to
+    # useless for its actual purpose. Cheap: reads a short recent window
+    # of already-captured auth.* rows, writes nothing unless a
+    # genuine new-IP/repeated-failure condition is found.
+    _scheduler.add_job(
+        func=lambda: _do_auth_pattern_detection(app),
+        trigger=IntervalTrigger(minutes=5),
+        id="auth_pattern_detection",
+        name="Auth pattern detection (new IP / repeated failures)",
+        replace_existing=True,
+        misfire_grace_time=60,
+    )
+
+    # Connection rollup (Phase 6c Batch 1): disabled by default. Three
+    # detectors (new_operation_category, repeated_failures, volume_spike
+    # -- see connection_pattern_detection below) now read
+    # connection_hourly_stats; this job still ships dormant until
+    # explicitly turned on per environment, independent of whether
+    # detection is also enabled (see CONNECTION_PATTERN_DETECTION_ENABLED
+    # below -- neither flag implies the other).
+    if os.environ.get("CONNECTION_ROLLUP_ENABLED", "false").lower() == "true":
+        _scheduler.add_job(
+            func=lambda: _do_connection_rollup(app),
+            trigger=IntervalTrigger(minutes=15),
+            id="connection_rollup",
+            name="Connection hourly rollup (Phase 6c Batch 1)",
+            replace_existing=True,
+            misfire_grace_time=300,
+        )
+
+    # Connection pattern detection (Phase 6c Batch 2): disabled by
+    # default, independent of CONNECTION_ROLLUP_ENABLED above -- neither
+    # flag implies the other.
+    if os.environ.get("CONNECTION_PATTERN_DETECTION_ENABLED", "false").lower() == "true":
+        _scheduler.add_job(
+            func=lambda: _do_connection_pattern_detection(app),
+            trigger=IntervalTrigger(minutes=15),
+            id="connection_pattern_detection",
+            name="Connection pattern detection (new operation category / repeated failures / volume spike)",
+            replace_existing=True,
+            misfire_grace_time=300,
+        )
 
     _scheduler.start()
     logger.info(

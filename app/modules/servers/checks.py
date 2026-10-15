@@ -52,18 +52,21 @@ def collect_mysql_detail(server, pmm=None, hours:int=24, step:str='1800') -> dic
         "processes": [], "alerts": [], "health_checks": [],
         "sparklines": {}, "disk_mounts": [], "response_ms": 0,
     }
+    from app.services.db_connection_audit import audited_connection
+
     started = time.monotonic()
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password or "",
-            connect_timeout=8,
-            read_timeout=30,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "server_detail_drilldown"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password or "",
+                connect_timeout=8,
+                read_timeout=30,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
 
         def gstat(name):
             with conn.cursor() as c:
@@ -267,18 +270,21 @@ def collect_mongodb_detail(server, pmm=None, hours:int=24, step:str='1800') -> d
         "processes": [], "alerts": [], "health_checks": [],
         "sparklines": {}, "disk_mounts": [], "response_ms": 0,
     }
+    from app.services.db_connection_audit import audited_connection
+
     started = time.monotonic()
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=8000,
-            directConnection=True,
-        )
-        ss = client.admin.command("serverStatus")
+        with audited_connection(server, "mongodb", "server_detail_drilldown"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=8000,
+                directConnection=True,
+            )
+            ss = client.admin.command("serverStatus")
         uptime = ss.get("uptime", 0)
         opc    = ss.get("opcounters", {})
         wt     = ss.get("wiredTiger", {}).get("cache", {})
@@ -387,18 +393,21 @@ def collect_postgresql_detail(server, pmm=None, hours:int=24, step:str='1800') -
         "processes": [], "alerts": [], "health_checks": [],
         "sparklines": {}, "disk_mounts": [], "response_ms": 0,
     }
+    from app.services.db_connection_audit import audited_connection
+
     started = time.monotonic()
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password or "",
-            dbname="postgres",
-            connect_timeout=8,
-            options="-c statement_timeout=12000",
-        )
+        with audited_connection(server, "postgresql", "server_detail_drilldown"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password or "",
+                dbname="postgres",
+                connect_timeout=8,
+                options="-c statement_timeout=12000",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("SELECT version(), pg_postmaster_start_time(), current_setting('server_version') AS ver")

@@ -18,7 +18,7 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 
-from flask import Flask
+from flask import Flask, g
 
 from app.config import get_config, resolve_secret_key, validate_production_secret_key
 from app.extensions import db
@@ -46,6 +46,34 @@ def create_app(config_name: str | None = None) -> Flask:
     # tests, or init_rbac_v2.py). Not used for any route authorization yet
     # — see app/models/rbac.py's module docstring.
     from app.models import rbac  # noqa: F401
+
+    # Audit Logging (Phase 1) — same eager-import-for-create_all() reason
+    # as rbac above. Nothing writes to this table yet (Phase 1 is schema +
+    # service layer only) — see app/models/audit_log.py's module docstring.
+    from app.models import audit_log  # noqa: F401
+
+    # Phase 6a — auth pattern detection's known-source-IP table. Same
+    # eager-import-for-create_all() reason as above.
+    from app.models import auth_pattern  # noqa: F401
+
+    # Phase 6c Batch 1 — connection-pattern rollup tables (Category B,
+    # DBA_TOOL -> customer-DB connection telemetry; unrelated to
+    # auth_pattern above, which is Category A only). Same eager-import-
+    # for-create_all() reason as above. The rollup job itself is
+    # registered in app/scheduler.py, disabled by default
+    # (CONNECTION_ROLLUP_ENABLED) -- importing this module has no
+    # behavioral side effect on its own.
+    from app.models import connection_pattern  # noqa: F401
+
+    # Assigns a fresh correlation id to every request, stored in Flask's
+    # request-scoped `g` — see app/services/audit_service.py's module
+    # docstring ("Correlation IDs") for exactly what this is for and its
+    # background-thread limitation. Registered before CSRF purely so a
+    # correlation id exists even for a request CSRF goes on to reject.
+    @app.before_request
+    def _assign_audit_correlation_id():
+        from app.services.audit_service import new_correlation_id
+        g.correlation_id = new_correlation_id()
 
     # Auth (Flask-Login)
     from app.auth import init_auth, init_csrf_protection, auth_bp
@@ -140,6 +168,8 @@ def _register_blueprints(app: Flask) -> None:
     from app.modules.schema_diff.routes import schema_diff_bp
     from app.modules.service_management.routes import service_management_bp
     from app.modules.index_tester.routes import index_tester_bp
+    from app.modules.audit_viewer.routes import audit_viewer_bp
+    from app.modules.connection_patterns.routes import connection_patterns_bp
 
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(health_bp,       url_prefix="/health")
@@ -159,6 +189,8 @@ def _register_blueprints(app: Flask) -> None:
     app.register_blueprint(schema_diff_bp,  url_prefix="/schema-diff")
     app.register_blueprint(service_management_bp, url_prefix="/service-management")
     app.register_blueprint(index_tester_bp, url_prefix="/index-tester")
+    app.register_blueprint(audit_viewer_bp)
+    app.register_blueprint(connection_patterns_bp)
 
 
 def _register_error_handlers(app: Flask) -> None:

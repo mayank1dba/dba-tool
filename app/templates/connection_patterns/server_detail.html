@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }} — Connection Patterns{% endblock %}
+
+{% block content %}
+<div id="cpd-root" data-server-id="{{ server.id }}" data-server-name="{{ server.name }}" data-hours="{{ selected_hours }}">
+
+<div class="d-flex align-items-start justify-content-between mb-3 flex-wrap gap-2">
+  <div>
+    <div class="dba-page-title">{{ server.name }}</div>
+    <div class="dba-page-sub">
+      Server #{{ server.id }} &middot; {{ server.db_type.value }}
+      &middot; Project: {{ project.name if project else "—" }}
+    </div>
+  </div>
+  <div class="d-flex align-items-center gap-2">
+    <div style="font-size:11px;color:var(--dba-text-4)" id="cpd-last-updated"></div>
+    <a href="{{ url_for('connection_patterns.index') }}{{ back_query_string }}"
+       class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1">
+      <i class="ti ti-arrow-left" style="font-size:13px" aria-hidden="true"></i> Back to Dashboard
+    </a>
+    <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" id="cpd-refresh-btn" type="button">
+      <i class="ti ti-refresh" style="font-size:13px" id="cpd-refresh-icon" aria-hidden="true"></i> Refresh
+    </button>
+  </div>
+</div>
+
+<div id="cpd-monitoring-banner" class="dba-pmm-banner" style="display:none" role="alert">
+  <i class="ti ti-alert-triangle" style="font-size:15px" aria-hidden="true"></i>
+  <span id="cpd-monitoring-banner-text"></span>
+</div>
+
+<div id="cpd-error-banner" class="dba-pmm-banner" style="display:none;border-color:var(--dba-red);color:var(--dba-red)" role="alert">
+  <i class="ti ti-alert-circle" style="font-size:15px" aria-hidden="true"></i>
+  <span id="cpd-error-banner-text"></span>
+</div>
+
+<form method="get" class="dba-metric-card mb-3 p-3">
+  {% for k, v in back_params.items() if k != 'hours' %}
+  <input type="hidden" name="{{ k }}" value="{{ v }}">
+  {% endfor %}
+  <div class="row g-2 align-items-end">
+    <div class="col-auto">
+      <label class="form-label" style="font-size:11px">Time range</label>
+      <select name="hours" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for h, label in [(24,'Last 24 hours'),(168,'Last 7 days'),(720,'Last 30 days')] %}
+        <option value="{{ h }}" {% if selected_hours == h %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+</form>
+
+<div class="dba-section-label">Monitoring &amp; baseline status</div>
+<div class="row g-2 mb-3" id="cpd-kpi-row">
+  {% for item in [
+    ('status','gauge','dba-text-1','Status'),
+    ('rollup','clock','dba-text-1','Last rollup'),
+    ('baseline-mean','chart-line','dba-text-1','Baseline mean'),
+    ('threshold','alert-triangle','dba-text-1','Spike threshold'),
+  ] %}
+  <div class="col">
+    <div class="dba-kpi" id="kpi-{{ item[0] }}">
+      <div class="dba-kpi-label">
+        <i class="ti ti-{{ item[1] }}" style="font-size:12px;color:var(--{{ item[2] }})" aria-hidden="true"></i>
+        {{ item[3] }}
+      </div>
+      <div class="dba-kpi-val" style="color:var(--{{ item[2] }});font-size:16px" id="kpi-{{ item[0] }}-val">—</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="dba-section-label">Historical trend</div>
+<div class="dba-metric-card mb-3" style="padding:14px">
+  <div id="cpd-trend-placeholder" style="font-size:12px;color:var(--dba-text-4);font-style:italic">Loading…</div>
+  <div id="cpd-trend-body" style="display:none">
+    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+      <div id="cpd-trend-server-name" style="font-size:13px;font-weight:500"></div>
+      <span id="cpd-trend-status-badge" style="font-size:10px;padding:1px 8px;border-radius:4px"></span>
+    </div>
+    <div id="cpd-trend-insufficient" style="display:none;font-size:11px;color:var(--dba-text-4);font-style:italic;margin-bottom:8px"></div>
+    <div style="position:relative;height:220px">
+      <canvas id="cpd-trend-chart"></canvas>
+    </div>
+    <div style="display:flex;gap:14px;font-size:10px;color:var(--dba-text-4);margin-top:8px;flex-wrap:wrap">
+      <span><span style="display:inline-block;width:8px;height:8px;background:#388bfd;border-radius:2px;margin-right:4px"></span>Hourly connections</span>
+      <span><span style="display:inline-block;width:8px;height:2px;background:#8b949e;margin-right:4px;vertical-align:middle"></span>Baseline mean</span>
+      <span><span style="display:inline-block;width:8px;height:2px;background:#e3b341;margin-right:4px;vertical-align:middle"></span>Spike threshold</span>
+      <span><span style="display:inline-block;width:8px;height:8px;background:#f85149;border-radius:50%;margin-right:4px"></span>Alert</span>
+    </div>
+  </div>
+</div>
+
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+  <div class="dba-section-label" style="flex:1">Alert history</div>
+  <select id="cpd-alert-type-filter" class="form-select form-select-sm" style="width:auto"
+          aria-label="Filter alert history by detector type">
+    <option value="">All alert types</option>
+    <option value="connection_pattern.new_operation_category">New operation categories</option>
+    <option value="connection_pattern.repeated_failures">Repeated failures</option>
+    <option value="connection_pattern.volume_spike">Volume spikes</option>
+  </select>
+</div>
+<div class="dba-metric-card" style="padding:0;overflow:hidden">
+  <table class="table table-hover align-middle mb-0" style="font-size:12px">
+    <thead>
+      <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+        <th style="padding-left:16px">Timestamp (UTC)</th>
+        <th>Type</th>
+        <th>Details</th>
+        <th>Outcome</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="cpd-alerts-body">
+      <tr><td colspan="5" style="padding-left:16px;font-size:11px;color:var(--dba-text-4);font-style:italic">Loading…</td></tr>
+    </tbody>
+  </table>
+  <div id="cpd-scan-truncated-note" style="display:none;font-size:10px;color:var(--dba-amber);padding:6px 16px"></div>
+  <div class="d-flex justify-content-between align-items-center" style="padding:8px 16px;border-top:1px solid var(--dba-border)">
+    <div style="font-size:11px;color:var(--dba-text-4)" id="cpd-alerts-pagination-label"></div>
+    <div class="d-flex gap-2">
+      <button class="btn btn-outline-secondary btn-sm" id="cpd-alerts-prev" type="button">Previous</button>
+      <button class="btn btn-outline-secondary btn-sm" id="cpd-alerts-next" type="button">Next</button>
+    </div>
+  </div>
+</div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script src="{{ url_for('static', filename='js/connection_patterns_common.js') }}"></script>
+<script src="{{ url_for('static', filename='js/connection_patterns_detail.js') }}"></script>
+{% endblock %}

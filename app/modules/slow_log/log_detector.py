@@ -24,6 +24,7 @@ def detect_mysql_log_path(server, connect_timeout: int, query_timeout: int) -> d
       }
     """
     import pymysql
+    from app.services.db_connection_audit import audited_connection
 
     result = {
         "log_path": None,
@@ -33,15 +34,16 @@ def detect_mysql_log_path(server, connect_timeout: int, query_timeout: int) -> d
     }
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "slow_log_path_detection"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT variable_name AS name, variable_value AS value "
@@ -89,6 +91,7 @@ def detect_mongodb_log_path(server, connect_timeout: int, query_timeout: int) ->
     regardless of how mongod was started.
     """
     from pymongo import MongoClient
+    from app.services.db_connection_audit import audited_connection
 
     result = {
         "log_path": None,
@@ -98,18 +101,22 @@ def detect_mongodb_log_path(server, connect_timeout: int, query_timeout: int) ->
     }
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,
-        )
-
-        opts = client.admin.command({"getCmdLineOpts": 1})
+        # MongoClient(...) is lazy -- getCmdLineOpts is this function's own
+        # pre-existing first real operation, which already serves as the
+        # forcing call that confirms liveness; wrapped together with
+        # construction, same pattern as every other Mongo site in this app.
+        with audited_connection(server, "mongodb", "slow_log_path_detection"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,
+            )
+            opts = client.admin.command({"getCmdLineOpts": 1})
         parsed = opts.get("parsed", {})
         system_log = parsed.get("systemLog", {})
 

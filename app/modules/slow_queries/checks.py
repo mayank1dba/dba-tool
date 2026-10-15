@@ -61,20 +61,23 @@ def check_mysql_slow_queries(server, connect_timeout: int, query_timeout: int,
                               running_threshold_sec: int = DEFAULT_RUNNING_THRESHOLD_SECONDS) -> dict:
     import pymysql
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "slow_query_check"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
 
         with conn.cursor() as cur:
             # --- Server config relevant to slow queries ---
@@ -209,19 +212,22 @@ def check_postgresql_slow_queries(server, connect_timeout: int, query_timeout: i
     import psycopg2
     import psycopg2.extras
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "slow_query_check"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
 
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
@@ -335,23 +341,25 @@ def check_mongodb_slow_queries(server, connect_timeout: int, query_timeout: int,
                                 running_threshold_sec: int = DEFAULT_RUNNING_THRESHOLD_SECONDS) -> dict:
     from pymongo import MongoClient, DESCENDING
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,
-        )
-
-        admin_db = client.admin
-        profiling_status = admin_db.command("profile", -1)
+        with audited_connection(server, "mongodb", "slow_query_check"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,
+            )
+            admin_db = client.admin
+            profiling_status = admin_db.command("profile", -1)
         profiling_level = profiling_status.get("was", 0)
         slow_ms = profiling_status.get("slowms", 100)
 

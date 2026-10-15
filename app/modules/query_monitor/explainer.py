@@ -81,18 +81,21 @@ def explain_mysql(server, query: str, db_name: str, explain_mode: str,
     result = {"ok": False, "message": "", "raw": "", "summary": {},
               "warnings": [], "index_recommendation": "",
               "index_command": "", "analysis": ""}
+    from app.services.db_connection_audit import audited_connection
+
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout * 3,
-            write_timeout=query_timeout * 3,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "explain"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout * 3,
+                write_timeout=query_timeout * 3,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
 
         # `query` arrives here already validated by run_explain() via
         # sql_guard: a single SELECT/WITH statement, so no further
@@ -303,17 +306,20 @@ def explain_postgresql(server, query: str, db_name: str, explain_mode: str,
     result = {"ok": False, "message": "", "raw": "", "summary": {},
               "warnings": [], "index_recommendation": "",
               "index_command": "", "analysis": ""}
+    from app.services.db_connection_audit import audited_connection
+
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname=db_name or "postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 3000}",
-        )
+        with audited_connection(server, "postgresql", "explain"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname=db_name or "postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 3000}",
+            )
         # Defense in depth on top of sql_guard's single-statement/SELECT-only
         # validation (run_explain already validated `query` before this
         # function was called): force the session itself read-only, so even
@@ -446,21 +452,23 @@ def explain_mongodb(server, command_doc: dict, db_name: str,
     result = {"ok": False, "message": "", "raw": "", "summary": {},
               "warnings": [], "index_recommendation": "",
               "index_command": "", "analysis": ""}
+    from app.services.db_connection_audit import audited_connection
+
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 3000,
-            directConnection=True,
-        )
-
-        db = client[db_name] if db_name else client.get_default_database()
-        explain_result = _run_mongo_explain(db, command_doc)
+        with audited_connection(server, "mongodb", "explain"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 3000,
+                directConnection=True,
+            )
+            db = client[db_name] if db_name else client.get_default_database()
+            explain_result = _run_mongo_explain(db, command_doc)
 
         # Reorder for DBA readability:
         #   1. executionStats — what actually happened (stage, docs, time)

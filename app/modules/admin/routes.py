@@ -227,12 +227,20 @@ def new_user():
                                    form=request.form,
                                    assignable_roles=Role.query.filter_by(is_active=True).all())
 
+        from app.services.audit_service import record_security_critical_event
+
         user = ToolUser(username=username, email=email,
                         role=_legacy_role_for(selected_role), role_id=selected_role.id,
                         is_active=is_active)
         if password:
             user.set_password(password)
             db.session.add(user)
+            db.session.flush()  # assigns user.id for the audit row's target_id
+            record_security_critical_event(
+                "rbac.user.created", "success",
+                target_type="ToolUser", target_id=user.id, target_label=user.username,
+                detail_fields={"username": user.username, "role_key": selected_role.key},
+            )
             db.session.commit()
             flash(f"User '{username}' created.", "success")
         else:
@@ -324,6 +332,18 @@ def edit_user(user_id: int):
                                    user=user, form=request.form,
                                    assignable_roles=_assignable_roles_for_edit(user))
 
+        from app.services.audit_service import record_security_critical_event
+
+        # Captured before mutation: old_role is a Python object, so its
+        # .key stays correct even after user.role_id is reassigned below.
+        old_role = user.rbac_role
+        changed_fields = []
+        if user.username != username: changed_fields.append("username")
+        if user.email != email: changed_fields.append("email")
+        if user.is_active != is_active: changed_fields.append("is_active")
+        if password: changed_fields.append("password")
+        role_changed = user.role_id != selected_role.id
+
         user.username  = username
         user.email     = email
         user.role      = _legacy_role_for(selected_role)
@@ -331,6 +351,28 @@ def edit_user(user_id: int):
         user.is_active = is_active
         if password:
             user.set_password(password)
+
+        # Two distinct event types, per the Phase 2 scope's requirement to
+        # distinguish a role change (security-sensitive privilege change)
+        # from a generic field edit — both may fire for one request (e.g.
+        # an admin changes email AND role in the same save), each coupled
+        # with this same commit below.
+        if role_changed:
+            record_security_critical_event(
+                "rbac.user.role_changed", "success",
+                target_type="ToolUser", target_id=user.id, target_label=user.username,
+                detail_fields={
+                    "username": user.username,
+                    "old_role_key": old_role.key if old_role else None,
+                    "new_role_key": selected_role.key,
+                },
+            )
+        if changed_fields:
+            record_security_critical_event(
+                "rbac.user.edited", "success",
+                target_type="ToolUser", target_id=user.id, target_label=user.username,
+                detail_fields={"username": user.username, "changed_fields": changed_fields},
+            )
         db.session.commit()
         flash(f"User '{username}' updated.", "success")
         return redirect(url_for("admin.list_users"))
@@ -364,7 +406,20 @@ def delete_user(user_id: int):
         if admin_count <= 1:
             flash("Cannot delete — at least one active Admin must remain.", "danger")
             return redirect(url_for("admin.list_users"))
+    from app.services.audit_service import record_security_critical_event
+
+    deleted_id, deleted_username = user.id, user.username
     db.session.delete(user)
+    # Coupled with the delete's commit below: target_id/target_label are
+    # captured as plain strings (not a live FK), so this audit row
+    # survives the deletion it describes, same as any other audit row
+    # referencing a since-removed ToolUser via actor_user_id's ON DELETE
+    # SET NULL (see app/models/audit_log.py's module docstring).
+    record_security_critical_event(
+        "rbac.user.deleted", "success",
+        target_type="ToolUser", target_id=deleted_id, target_label=deleted_username,
+        detail_fields={"username": deleted_username},
+    )
     db.session.commit()
     flash(f"User '{user.username}' deleted.", "success")
     return redirect(url_for("admin.list_users"))
@@ -580,6 +635,13 @@ def update_role_permissions(role_id: int):
                 role_id=role.id, permission_id=catalog[key].id,
                 granted_by_id=current_user.id,
             ))
+        if to_add or to_remove:
+            from app.services.audit_service import record_security_critical_event
+            record_security_critical_event(
+                "rbac.role.permissions_changed", "success",
+                target_type="Role", target_id=role.id, target_label=role.display_name,
+                detail_fields={"role_key": role.key, "added": sorted(to_add), "removed": sorted(to_remove)},
+            )
         db.session.commit()
     except Exception:
         db.session.rollback()

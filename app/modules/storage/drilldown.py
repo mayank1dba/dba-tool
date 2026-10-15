@@ -18,48 +18,65 @@ from app.modules.storage.checks import _get_coll_stats, _mongo_coll_frag
 
 def _connect_mysql(server, connect_timeout, query_timeout):
     import pymysql
+    from app.services.db_connection_audit import audited_connection
 
-    return pymysql.connect(
-        host=server.hostname or server.ip_address,
-        port=server.port,
-        user=server.username,
-        password=server.password,
-        connect_timeout=connect_timeout,
-        read_timeout=query_timeout,
-        write_timeout=query_timeout,
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+    with audited_connection(server, server.db_type.value, "storage_drilldown"):
+        return pymysql.connect(
+            host=server.hostname or server.ip_address,
+            port=server.port,
+            user=server.username,
+            password=server.password,
+            connect_timeout=connect_timeout,
+            read_timeout=query_timeout,
+            write_timeout=query_timeout,
+            cursorclass=pymysql.cursors.DictCursor,
+        )
 
 
 def _connect_postgresql(server, connect_timeout, query_timeout):
     import psycopg2
+    from app.services.db_connection_audit import audited_connection
 
-    conn = psycopg2.connect(
-        host=server.hostname or server.ip_address,
-        port=server.port,
-        user=server.username,
-        password=server.password,
-        dbname="postgres",
-        connect_timeout=connect_timeout,
-        options=f"-c statement_timeout={query_timeout * 1000}",
-    )
+    with audited_connection(server, "postgresql", "storage_drilldown"):
+        conn = psycopg2.connect(
+            host=server.hostname or server.ip_address,
+            port=server.port,
+            user=server.username,
+            password=server.password,
+            dbname="postgres",
+            connect_timeout=connect_timeout,
+            options=f"-c statement_timeout={query_timeout * 1000}",
+        )
     conn.autocommit = True
     return conn
 
 
 def _connect_mongodb(server, connect_timeout, query_timeout):
     from pymongo import MongoClient
+    from app.services.db_connection_audit import audited_connection
 
-    return MongoClient(
-        host=server.hostname or server.ip_address,
-        port=server.port,
-        username=server.username or None,
-        password=server.password or None,
-        serverSelectionTimeoutMS=connect_timeout * 1000,
-        connectTimeoutMS=connect_timeout * 1000,
-        socketTimeoutMS=query_timeout * 1000,
-        directConnection=True,
-    )
+    # This shared helper has 3 different callers below, each running its
+    # own first real operation afterward -- rather than duplicate the
+    # "construct + wait for the caller's own first call" wrapping three
+    # times, this adds ONE cheap, side-effect-free ping (not a second
+    # connection -- the same already-open socket) right here, so success
+    # is confirmed exactly once, centrally, before returning to ANY
+    # caller. This does not change what any caller already does or
+    # catches; it only moves the FIRST real round-trip a few lines
+    # earlier than wherever it already implicitly happens today.
+    with audited_connection(server, "mongodb", "storage_drilldown"):
+        client = MongoClient(
+            host=server.hostname or server.ip_address,
+            port=server.port,
+            username=server.username or None,
+            password=server.password or None,
+            serverSelectionTimeoutMS=connect_timeout * 1000,
+            connectTimeoutMS=connect_timeout * 1000,
+            socketTimeoutMS=query_timeout * 1000,
+            directConnection=True,
+        )
+        client.admin.command("ping")
+    return client
 
 
 # ----------------------------------------------------------------------

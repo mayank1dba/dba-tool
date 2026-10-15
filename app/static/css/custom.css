@@ -878,3 +878,10 @@ code {
 .dba-job-toast-close{background:none;border:none;color:var(--dba-text-4);
     cursor:pointer;font-size:13px;padding:0;flex-shrink:0}
 .dba-job-toast-close:hover{color:var(--dba-text-1)}
+
+/* Phase 6d Batch D -- lightweight "a fetch is in flight" affordance for
+   the Connection Patterns KPI row (connection_patterns.js /
+   connection_patterns_detail.js), separate from the refresh-icon spin so
+   a manual refresh is visibly distinguishable from "still loading" even
+   before the icon animation finishes. */
+.cp-loading{opacity:.55;transition:opacity .15s ease}

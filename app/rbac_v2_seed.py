@@ -140,6 +140,11 @@ PERMISSIONS = [
 
     ("settings.manage", "settings", "ADMINISTER", "MEDIUM",
      "Configure the Outbound Email integration and other tool-wide settings."),
+
+    ("audit.view", "audit", "VIEW", "MEDIUM",
+     "View the Audit History log (authentication, RBAC, and administrative events)."),
+    ("audit.export", "audit", "EXECUTE", "HIGH",
+     "Export Audit History as CSV - bulk extraction of security event history leaving the system."),
 ]
 
 

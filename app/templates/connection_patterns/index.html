@@ -1,0 +1,196 @@
+{% extends "base.html" %}
+{% block title %}Connection Patterns — DBA Ops Tool{% endblock %}
+
+{% block content %}
+<div id="cp-root"
+     data-project-id="{{ selected_project_id or '' }}"
+     data-engine="{{ selected_engine or '' }}"
+     data-server-id="{{ selected_server_id or '' }}"
+     data-hours="{{ selected_hours }}">
+
+<div class="d-flex align-items-start justify-content-between mb-3 flex-wrap gap-2">
+  <div>
+    <div class="dba-page-title">Connection Patterns</div>
+    <div class="dba-page-sub" id="cp-subtitle">Loading connection telemetry…</div>
+  </div>
+  <div class="d-flex align-items-center gap-2">
+    <div style="font-size:11px;color:var(--dba-text-4)" id="cp-last-updated"></div>
+    <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" id="cp-refresh-btn" type="button">
+      <i class="ti ti-refresh" style="font-size:13px" id="cp-refresh-icon" aria-hidden="true"></i> Refresh
+    </button>
+  </div>
+</div>
+
+<div id="cp-monitoring-banner" class="dba-pmm-banner" style="display:none" role="alert">
+  <i class="ti ti-alert-triangle" style="font-size:15px" aria-hidden="true"></i>
+  <span id="cp-monitoring-banner-text"></span>
+</div>
+
+<div id="cp-error-banner" class="dba-pmm-banner" style="display:none;border-color:var(--dba-red);color:var(--dba-red)" role="alert">
+  <i class="ti ti-alert-circle" style="font-size:15px" aria-hidden="true"></i>
+  <span id="cp-error-banner-text"></span>
+</div>
+
+<form method="get" class="dba-metric-card mb-3 p-3">
+  <div class="row g-2 align-items-end">
+    <div class="col-6 col-md-2">
+      <label class="form-label" style="font-size:11px">Project</label>
+      <select name="project_id" class="form-select form-select-sm">
+        <option value="">All Projects</option>
+        {% for p in projects %}
+        <option value="{{ p.id }}" {% if selected_project_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label" style="font-size:11px">Engine</label>
+      <select name="engine" class="form-select form-select-sm">
+        <option value="">All Engines</option>
+        {% for e in engines %}
+        <option value="{{ e }}" {% if selected_engine == e %}selected{% endif %}>{{ e }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label" style="font-size:11px">Server (for trend chart)</label>
+      {% if servers|length > 20 %}
+      <input type="text" id="cp-server-search" class="form-control form-control-sm mb-1"
+             placeholder="Search {{ servers|length }} servers…" aria-label="Search servers by name"
+             autocomplete="off">
+      {% endif %}
+      <select name="server_id" id="cp-server-select" class="form-select form-select-sm">
+        <option value="">— Select a server —</option>
+        {% for s in servers %}
+        <option value="{{ s.id }}" data-name="{{ s.name }}" {% if selected_server_id == s.id %}selected{% endif %}>{{ s.name }} ({{ s.db_type.value }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label" style="font-size:11px">Time range</label>
+      <select name="hours" class="form-select form-select-sm">
+        {% for h, label in [(24,'Last 24 hours'),(168,'Last 7 days'),(720,'Last 30 days')] %}
+        <option value="{{ h }}" {% if selected_hours == h %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-auto">
+      <button type="submit" class="btn btn-primary btn-sm">Apply filters</button>
+      <a href="{{ url_for('connection_patterns.index') }}" class="btn btn-outline-secondary btn-sm">Clear</a>
+    </div>
+  </div>
+</form>
+
+<div class="dba-section-label">Fleet overview</div>
+<div class="row g-2 mb-3" id="cp-kpi-row">
+  {% for item in [
+    ('total','server','dba-text-1','Monitored servers'),
+    ('rollup','clock','dba-text-1','Last rollup'),
+    ('new-category','playlist-add','dba-blue','New operation categories'),
+    ('repeated-failures','plug-x','dba-amber','Repeated failures'),
+    ('volume-spike','trending-up','dba-red','Volume spikes'),
+    ('coverage','gauge','dba-text-1','Needs attention'),
+  ] %}
+  <div class="col">
+    <div class="dba-kpi" id="kpi-{{ item[0] }}">
+      <div class="dba-kpi-label">
+        <i class="ti ti-{{ item[1] }}" style="font-size:12px;color:var(--{{ item[2] }})" aria-hidden="true"></i>
+        {{ item[3] }}
+      </div>
+      <div class="dba-kpi-val" style="color:var(--{{ item[2] }})" id="kpi-{{ item[0] }}-val">—</div>
+      <div class="dba-kpi-delta" id="kpi-{{ item[0] }}-delta"></div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="dba-section-label">Alerts (selected time range)</div>
+<div class="row g-2 mb-3">
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">
+        New operation categories
+        <a href="#" id="cp-link-new-category" class="dba-smore" style="display:none">View in Audit History →</a>
+      </div>
+      <div style="font-size:11px;color:var(--dba-text-3)">
+        A server used a kind of operation it has never been seen performing before.
+      </div>
+      <div class="dba-kpi-val" style="margin-top:6px" id="cp-count-new-category">—</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">
+        Repeated failures
+        <a href="#" id="cp-link-repeated-failures" class="dba-smore" style="display:none">View in Audit History →</a>
+      </div>
+      <div style="font-size:11px;color:var(--dba-text-3)">
+        A server crossed the repeated-connection-failure threshold within one window.
+      </div>
+      <div class="dba-kpi-val" style="margin-top:6px" id="cp-count-repeated-failures">—</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="dba-metric-card h-100">
+      <div class="dba-metric-title">
+        Volume spikes
+        <a href="#" id="cp-link-volume-spike" class="dba-smore" style="display:none">View in Audit History →</a>
+      </div>
+      <div style="font-size:11px;color:var(--dba-text-3)">
+        A server's hourly connection volume broke its own historical baseline.
+      </div>
+      <div class="dba-kpi-val" style="margin-top:6px" id="cp-count-volume-spike">—</div>
+    </div>
+  </div>
+</div>
+
+<div class="dba-section-label">Historical trend</div>
+<div class="dba-metric-card mb-3" style="padding:14px">
+  <div id="cp-trend-placeholder" style="font-size:12px;color:var(--dba-text-4);font-style:italic">
+    Select a server above to view its hourly connection trend.
+  </div>
+  <div id="cp-trend-body" style="display:none">
+    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+      <div id="cp-trend-server-name" style="font-size:13px;font-weight:500"></div>
+      <div class="d-flex align-items-center gap-2">
+        <span id="cp-trend-status-badge" style="font-size:10px;padding:1px 8px;border-radius:4px"></span>
+        <a href="#" id="cp-trend-details-link" class="dba-smore" style="display:none">View Details →</a>
+      </div>
+    </div>
+    <div id="cp-trend-insufficient" style="display:none;font-size:11px;color:var(--dba-text-4);font-style:italic;margin-bottom:8px"></div>
+    <div style="position:relative;height:220px">
+      <canvas id="cp-trend-chart"></canvas>
+    </div>
+    <div style="display:flex;gap:14px;font-size:10px;color:var(--dba-text-4);margin-top:8px;flex-wrap:wrap">
+      <span><span style="display:inline-block;width:8px;height:8px;background:#388bfd;border-radius:2px;margin-right:4px"></span>Hourly connections</span>
+      <span><span style="display:inline-block;width:8px;height:2px;background:#8b949e;margin-right:4px;vertical-align:middle"></span>Baseline mean</span>
+      <span><span style="display:inline-block;width:8px;height:2px;background:#e3b341;margin-right:4px;vertical-align:middle"></span>Spike threshold</span>
+      <span><span style="display:inline-block;width:8px;height:8px;background:#f85149;border-radius:50%;margin-right:4px"></span>Alert</span>
+    </div>
+  </div>
+</div>
+
+<div class="dba-section-label">Servers needing attention</div>
+<div class="dba-metric-card" style="padding:0;overflow:hidden">
+  <table class="table table-hover align-middle mb-0" style="font-size:12px">
+    <thead>
+      <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+        <th style="padding-left:16px">Server</th>
+        <th>Status</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="cp-attention-body">
+      <tr><td colspan="3" style="padding-left:16px;font-size:11px;color:var(--dba-text-4);font-style:italic">Loading…</td></tr>
+    </tbody>
+  </table>
+  <div id="cp-attention-truncated-note" style="display:none;font-size:10px;color:var(--dba-text-4);padding:6px 16px"></div>
+</div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script src="{{ url_for('static', filename='js/connection_patterns_common.js') }}"></script>
+<script src="{{ url_for('static', filename='js/connection_patterns.js') }}"></script>
+{% endblock %}

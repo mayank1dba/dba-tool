@@ -68,20 +68,23 @@ def _base_result() -> dict:
 def check_mysql_storage(server, connect_timeout: int, query_timeout: int) -> dict:
     import pymysql
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "storage_check"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         placeholders = ", ".join(["%s"] * len(MYSQL_SYSTEM_SCHEMAS))
 
         with conn.cursor() as cur:
@@ -402,19 +405,22 @@ def check_postgresql_storage(server, connect_timeout: int, query_timeout: int) -
     import psycopg2
     import psycopg2.extras
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "storage_check"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute(
@@ -551,22 +557,24 @@ def check_mongodb_storage(server, connect_timeout: int, query_timeout: int) -> d
     """
     from pymongo import MongoClient
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     started = time.monotonic()
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,
-        )
-
-        db_names = [d for d in client.list_database_names() if d not in MONGO_SYSTEM_DBS]
+        with audited_connection(server, "mongodb", "storage_check"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,
+            )
+            db_names = [d for d in client.list_database_names() if d not in MONGO_SYSTEM_DBS]
 
         db_sizes = []
         for name in db_names:

@@ -53,21 +53,24 @@ def check_mysql(server, connect_timeout: int, query_timeout: int) -> dict:
     """Health check for MySQL / MariaDB (same wire protocol, same checks)."""
     import pymysql
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["db_type"] = "mysql"
     started = time.monotonic()
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            connect_timeout=connect_timeout,
-            read_timeout=query_timeout,
-            write_timeout=query_timeout,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "health_check"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                connect_timeout=connect_timeout,
+                read_timeout=query_timeout,
+                write_timeout=query_timeout,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
         with conn.cursor() as cur:
             cur.execute("SELECT VERSION() AS version")
             result["version"] = cur.fetchone()["version"]
@@ -226,20 +229,23 @@ def check_postgresql(server, connect_timeout: int, query_timeout: int) -> dict:
     import psycopg2
     import psycopg2.extras
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["db_type"] = "postgresql"
     started = time.monotonic()
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-            options=f"-c statement_timeout={query_timeout * 1000}",
-        )
+        with audited_connection(server, "postgresql", "health_check"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+                options=f"-c statement_timeout={query_timeout * 1000}",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("SELECT version()")
@@ -285,23 +291,30 @@ def check_mongodb(server, connect_timeout: int, query_timeout: int) -> dict:
     """Health check for MongoDB (works against a single node, replica member, or arbiter)."""
     from pymongo import MongoClient
 
+    from app.services.db_connection_audit import audited_connection
+
     result = _base_result()
     result["db_type"] = "mongodb"
     started = time.monotonic()
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,  # talk to exactly this node, not the whole replica set
-        )
-
-        server_info = client.server_info()
+        # MongoClient(...) is lazy -- it does not touch the network at
+        # construction. server_info() is the existing (pre-Phase-6b)
+        # call that actually confirms the node is reachable, so both are
+        # wrapped together: recording "success" right after construction
+        # alone would misreport a dead node as a successful connection.
+        with audited_connection(server, "mongodb", "health_check"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,  # talk to exactly this node, not the whole replica set
+            )
+            server_info = client.server_info()
         result["version"] = server_info.get("version")
 
         status = client.admin.command("serverStatus")

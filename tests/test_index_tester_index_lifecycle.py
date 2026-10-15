@@ -130,7 +130,12 @@ def test_valid_acknowledgement_and_authorized_role_reaches_mocked_creation(clien
             pass
 
     run = LoadTestRun.query.get(run_id)
-    monkeypatch.setattr(lr.LoadRunner, "_connect", lambda self, server, database=None, for_ddl=False: _FakeConn())
+    # Phase 6b added optional operation_category/correlation_id/actor_*
+    # kwargs to the real _connect() for connection-audit instrumentation
+    # (see app/services/db_connection_audit.py) -- this mock accepts and
+    # ignores them via **kw, same as it already did for for_ddl.
+    monkeypatch.setattr(lr.LoadRunner, "_connect",
+                        lambda self, server, database=None, for_ddl=False, **kw: _FakeConn())
     success, build_seconds, size_mb, error = lr.LoadRunner().create_index(run)
     assert success is True
     assert error is None

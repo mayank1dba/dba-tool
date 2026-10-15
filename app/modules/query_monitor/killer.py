@@ -28,16 +28,21 @@ class KillError(Exception):
 
 def _connect_mysql(server, connect_timeout, query_timeout):
     import pymysql
-    return pymysql.connect(
-        host=server.hostname or server.ip_address,
-        port=server.port,
-        user=server.username,
-        password=server.password,
-        connect_timeout=connect_timeout,
-        read_timeout=query_timeout,
-        write_timeout=query_timeout,
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+    from app.services.db_connection_audit import audited_connection
+    # Shared helper -- used by both _kill_mysql (single kill) and
+    # bulk_kill_mysql below -- instrumented exactly here, once, so
+    # neither caller needs its own wiring and neither can double-record.
+    with audited_connection(server, server.db_type.value, "query_kill"):
+        return pymysql.connect(
+            host=server.hostname or server.ip_address,
+            port=server.port,
+            user=server.username,
+            password=server.password,
+            connect_timeout=connect_timeout,
+            read_timeout=query_timeout,
+            write_timeout=query_timeout,
+            cursorclass=pymysql.cursors.DictCursor,
+        )
 
 
 def kill_single(server, thread_id, kill_mode: str,
@@ -92,17 +97,19 @@ def _kill_mysql(server, thread_id, kill_mode, connect_timeout, query_timeout) ->
 
 def _kill_postgresql(server, pid, kill_mode, connect_timeout, query_timeout) -> dict:
     import psycopg2
+    from app.services.db_connection_audit import audited_connection
 
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password,
-            dbname="postgres",
-            connect_timeout=connect_timeout,
-        )
+        with audited_connection(server, "postgresql", "query_kill"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password,
+                dbname="postgres",
+                connect_timeout=connect_timeout,
+            )
         conn.autocommit = True
         with conn.cursor() as cur:
             if kill_mode == "soft":
@@ -129,26 +136,32 @@ def _kill_postgresql(server, pid, kill_mode, connect_timeout, query_timeout) -> 
 
 def _kill_mongodb(server, opid, connect_timeout, query_timeout) -> dict:
     from pymongo import MongoClient
+    from app.services.db_connection_audit import audited_connection
 
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=connect_timeout * 1000,
-            connectTimeoutMS=connect_timeout * 1000,
-            socketTimeoutMS=query_timeout * 1000,
-            directConnection=True,
-        )
-        # opid can be int or "shard:int" format
-        try:
-            opid_val = int(opid)
-        except (ValueError, TypeError):
-            opid_val = opid
+        # killOp itself is the confirming round-trip (MongoDB's killOp is
+        # best-effort/no-op for a nonexistent opid -- it does not raise
+        # for "not found," only for a real connection/auth problem), so
+        # construction and the kill command are wrapped together.
+        with audited_connection(server, "mongodb", "query_kill"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=connect_timeout * 1000,
+                connectTimeoutMS=connect_timeout * 1000,
+                socketTimeoutMS=query_timeout * 1000,
+                directConnection=True,
+            )
+            # opid can be int or "shard:int" format
+            try:
+                opid_val = int(opid)
+            except (ValueError, TypeError):
+                opid_val = opid
 
-        client.admin.command("killOp", op=opid_val)
+            client.admin.command("killOp", op=opid_val)
         return {"ok": True, "message": f"Operation {opid} killed"}
     finally:
         if client:

@@ -72,6 +72,13 @@ def new_service():
                            display_order=int(display_order), is_active=is_active)
         db.session.add(service)
         db.session.commit()
+
+        from app.services.audit_service import record_event
+        record_event(
+            "service_management.created", "success",
+            target_type="Service", target_id=service.id, target_label=service.name,
+            detail_fields={"name": service.name},
+        )
         flash(f"Service '{name}' created.", "success")
         return redirect(url_for("service_management.list_services"))
 
@@ -110,12 +117,25 @@ def edit_service(service_id):
                                     service=service, form=request.form, engines=DatabaseType,
                                     engine_labels=ENGINE_LABELS)
 
+        old = {
+            "name": service.name, "engine": service.engine, "description": service.description,
+            "display_order": service.display_order, "is_active": service.is_active,
+        }
         service.name = name
         service.engine = DatabaseType(engine)
         service.description = description or None
         service.display_order = int(display_order)
         service.is_active = is_active
         db.session.commit()
+
+        changed_fields = [k for k, v in old.items() if getattr(service, k) != v]
+        if changed_fields:
+            from app.services.audit_service import record_event
+            record_event(
+                "service_management.edited", "success",
+                target_type="Service", target_id=service.id, target_label=service.name,
+                detail_fields={"name": service.name, "changed_fields": changed_fields},
+            )
         flash(f"Service '{name}' updated.", "success")
         return redirect(url_for("service_management.list_services"))
 
@@ -130,6 +150,13 @@ def delete_service(service_id):
     name = service.name
     db.session.delete(service)
     db.session.commit()
+
+    from app.services.audit_service import record_event
+    record_event(
+        "service_management.deleted", "success",
+        target_type="Service", target_id=service_id, target_label=name,
+        detail_fields={"name": name},
+    )
     flash(f"Service '{name}' deleted.", "success")
     return redirect(url_for("service_management.list_services"))
 
@@ -140,5 +167,12 @@ def toggle_service(service_id):
     service = Service.query.get_or_404(service_id)
     service.is_active = not service.is_active
     db.session.commit()
+
+    from app.services.audit_service import record_event
+    record_event(
+        "service_management.edited", "success",
+        target_type="Service", target_id=service.id, target_label=service.name,
+        detail_fields={"name": service.name, "changed_fields": ["is_active"]},
+    )
     flash(f"Service '{service.name}' is now {'active' if service.is_active else 'inactive'}.", "success")
     return redirect(url_for("service_management.list_services"))

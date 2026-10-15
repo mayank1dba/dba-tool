@@ -29,19 +29,21 @@ def _safe(fn, default=None):
 
 def _mysql_incident(server, ct, qt) -> dict:
     import pymysql
+    from app.services.db_connection_audit import audited_connection
     r = _empty()
     r["engine"] = server.db_type.value
     conn = None
     try:
-        conn = pymysql.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password or "",
-            connect_timeout=ct,
-            read_timeout=qt,
-            cursorclass=pymysql.cursors.DictCursor,
-        )
+        with audited_connection(server, server.db_type.value, "health_incident_check"):
+            conn = pymysql.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password or "",
+                connect_timeout=ct,
+                read_timeout=qt,
+                cursorclass=pymysql.cursors.DictCursor,
+            )
 
         def gstat(name):
             with conn.cursor() as c:
@@ -294,19 +296,25 @@ def _mysql_verdict(r) -> dict:
 
 def _mongodb_incident(server, ct, qt) -> dict:
     from pymongo import MongoClient
+    from app.services.db_connection_audit import audited_connection
     r = _empty()
     r["engine"] = "mongodb"
     client = None
     try:
-        client = MongoClient(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            username=server.username or None,
-            password=server.password or None,
-            serverSelectionTimeoutMS=ct * 1000,
-            directConnection=True,
-        )
-        ss = client.admin.command("serverStatus")
+        # MongoClient(...) is lazy -- serverStatus is this function's own
+        # pre-existing first real operation, already serving as the
+        # forcing call; wrapped together with construction, same pattern
+        # as every other Mongo site in this app.
+        with audited_connection(server, "mongodb", "health_incident_check"):
+            client = MongoClient(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                username=server.username or None,
+                password=server.password or None,
+                serverSelectionTimeoutMS=ct * 1000,
+                directConnection=True,
+            )
+            ss = client.admin.command("serverStatus")
         uptime = ss.get("uptime", 0)
         r["uptime_sec"] = uptime
         r["uptime_fmt"] = _fmt_uptime(uptime)
@@ -538,19 +546,21 @@ def _mongo_verdict(r) -> dict:
 
 def _postgresql_incident(server, ct, qt) -> dict:
     import psycopg2, psycopg2.extras
+    from app.services.db_connection_audit import audited_connection
     r = _empty()
     r["engine"] = "postgresql"
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=server.hostname or server.ip_address,
-            port=server.port,
-            user=server.username,
-            password=server.password or "",
-            dbname="postgres",
-            connect_timeout=ct,
-            options=f"-c statement_timeout={qt * 1000}",
-        )
+        with audited_connection(server, "postgresql", "health_incident_check"):
+            conn = psycopg2.connect(
+                host=server.hostname or server.ip_address,
+                port=server.port,
+                user=server.username,
+                password=server.password or "",
+                dbname="postgres",
+                connect_timeout=ct,
+                options=f"-c statement_timeout={qt * 1000}",
+            )
         conn.autocommit = True
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("SELECT pg_postmaster_start_time(), current_setting('server_version') AS ver")

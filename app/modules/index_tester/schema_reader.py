@@ -78,18 +78,24 @@ class SchemaReader:
     plus the database/table (or collection) name explicitly, so a single
     instance can be reused freely."""
 
-    def read_mysql(self, server, database: str, table: str) -> list:
+    def read_mysql(self, server, database: str, table: str,
+                   correlation_id: str | None = None,
+                   actor_user_id: int | None = None, actor_username: str | None = None) -> list:
         import pymysql
+        from app.services.db_connection_audit import audited_connection
 
         connect_timeout, query_timeout = _timeouts()
         conn = None
         try:
-            conn = pymysql.connect(
-                host=server.hostname, port=server.port, user=server.username,
-                password=server.password, database=database,
-                connect_timeout=connect_timeout, read_timeout=query_timeout,
-                write_timeout=query_timeout, cursorclass=pymysql.cursors.DictCursor,
-            )
+            with audited_connection(server, server.engine, "index_test_schema_read",
+                                    correlation_id=correlation_id,
+                                    actor_user_id=actor_user_id, actor_username=actor_username):
+                conn = pymysql.connect(
+                    host=server.hostname, port=server.port, user=server.username,
+                    password=server.password, database=database,
+                    connect_timeout=connect_timeout, read_timeout=query_timeout,
+                    write_timeout=query_timeout, cursorclass=pymysql.cursors.DictCursor,
+                )
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -165,17 +171,23 @@ class SchemaReader:
         except Exception:  # noqa: BLE001
             logger.warning("Could not sample range for %s.%s.%s", database, table, col.name)
 
-    def read_postgresql(self, server, database: str, table: str) -> list:
+    def read_postgresql(self, server, database: str, table: str,
+                        correlation_id: str | None = None,
+                        actor_user_id: int | None = None, actor_username: str | None = None) -> list:
         import psycopg2
+        from app.services.db_connection_audit import audited_connection
 
         connect_timeout, query_timeout = _timeouts()
         conn = None
         try:
-            conn = psycopg2.connect(
-                host=server.hostname, port=server.port, user=server.username,
-                password=server.password, dbname=database, connect_timeout=connect_timeout,
-                options=f"-c statement_timeout={query_timeout * 1000}",
-            )
+            with audited_connection(server, "postgresql", "index_test_schema_read",
+                                    correlation_id=correlation_id,
+                                    actor_user_id=actor_user_id, actor_username=actor_username):
+                conn = psycopg2.connect(
+                    host=server.hostname, port=server.port, user=server.username,
+                    password=server.password, dbname=database, connect_timeout=connect_timeout,
+                    options=f"-c statement_timeout={query_timeout * 1000}",
+                )
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute(
@@ -261,7 +273,9 @@ class SchemaReader:
         except Exception:  # noqa: BLE001
             logger.warning("Could not sample range for %s.%s", table, col.name)
 
-    def read_mongodb(self, server, database: str, collection: str) -> list:
+    def read_mongodb(self, server, database: str, collection: str,
+                     correlation_id: str | None = None,
+                     actor_user_id: int | None = None, actor_username: str | None = None) -> list:
         """
         MongoDB has no fixed schema, so field "columns" are inferred by
         sampling up to 100 existing documents and detecting each field's
@@ -270,20 +284,27 @@ class SchemaReader:
         letting the user add fields manually, exactly per spec.
         """
         from pymongo import MongoClient
+        from app.services.db_connection_audit import audited_connection
 
         connect_timeout, query_timeout = _timeouts()
         client = None
         try:
-            client = MongoClient(
-                host=server.hostname, port=server.port,
-                username=server.username or None, password=server.password or None,
-                serverSelectionTimeoutMS=connect_timeout * 1000,
-                connectTimeoutMS=connect_timeout * 1000,
-                socketTimeoutMS=query_timeout * 1000,
-                directConnection=True,
-            )
-            coll = client[database][collection]
-            docs = list(coll.aggregate([{"$sample": {"size": 100}}]))
+            # $sample aggregate below doubles as the liveness-confirming
+            # round-trip for this lazy client -- wrapped together, same
+            # reasoning as every other Mongo site in this inventory.
+            with audited_connection(server, "mongodb", "index_test_schema_read",
+                                    correlation_id=correlation_id,
+                                    actor_user_id=actor_user_id, actor_username=actor_username):
+                client = MongoClient(
+                    host=server.hostname, port=server.port,
+                    username=server.username or None, password=server.password or None,
+                    serverSelectionTimeoutMS=connect_timeout * 1000,
+                    connectTimeoutMS=connect_timeout * 1000,
+                    socketTimeoutMS=query_timeout * 1000,
+                    directConnection=True,
+                )
+                coll = client[database][collection]
+                docs = list(coll.aggregate([{"$sample": {"size": 100}}]))
             if not docs:
                 return []
 
