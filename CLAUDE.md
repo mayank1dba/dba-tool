@@ -56,8 +56,10 @@ APScheduler (`app/scheduler.py`, skipped under `TESTING`).
 **Config resolution**: `app/config.py::get_config()` picks
 Development/Production/Testing by `APP_ENV` env var (default production).
 All config is env-driven — see the full var list by grepping
-`os.environ.get(` under `app/`; `config/.env.example` only covers a subset
-(missing `PMM_*`, `LOG_STORE_PATH`, `LOG_PUSH_TOKEN`, `SLOW_LOG_RETENTION_DAYS`).
+`os.environ.get(` under `app/`; `config/.env.example` now covers audit
+retention, auth-pattern detection, and connection-pattern rollup/
+detection vars (see "Audit logging, RBAC V2, and connection-pattern
+anomaly detection" below) but still omits `PMM_*`.
 
 **Two separate "user" concepts — do not conflate them:**
 - `app/models/tool_user.py::ToolUser` — accounts for logging into *this
@@ -68,6 +70,23 @@ All config is env-driven — see the full var list by grepping
   accounts/privileges on monitored servers** (`mysql.user`, PG `pg_roles`,
   Mongo `usersInfo`) and flags risky grants (SUPER/FILE/GRANT OPTION/etc).
   Completely unrelated to `ToolUser` despite the name collision.
+
+**RBAC V2 coexists with the legacy role hierarchy above, layered on top
+of it, not a replacement**: `app/models/rbac.py`'s `Role`/`Permission`/
+`RolePermission` tables plus `ToolUser.role_id`, seeded by
+`app/rbac_v2_seed.py` (the permission catalog — grep `PERMISSIONS` there
+for the full list, e.g. `audit.view`, `audit.export`). Routes migrated to
+this model use `app/auth.py::permission_required(key)` instead of
+`role_required`/`min_role_required` — it fails closed on an unknown/
+removed permission key (denies everyone, including admin, rather than
+silently granting or denying based on a typo) and, for every `/api/`-
+prefixed route, returns a JSON 403 instead of the HTML redirect
+`role_required`/`min_role_required` give on denial (see
+`app/auth.py::_wants_json_response`). Not every module has been migrated
+— `role_required`/`min_role_required` and `permission_required` are both
+live, in different modules, by design. `app/navigation.py`'s sidebar is
+presentation-only either way; the real boundary is always the route's
+own decorator.
 
 **RBAC is inconsistently enforced**: `query_monitor`'s kill/bulk-kill/explain
 routes import `min_role_required`/`ToolRole` but never apply them — those
@@ -167,8 +186,15 @@ variables, processes, replication state) merged with PMM historical
 timeseries (`hours`/`step` params) for sparklines.
 
 **Background scheduler** (`app/scheduler.py`, APScheduler
-`BackgroundScheduler`): currently one job, nightly slow-log cleanup at
-03:00 (deletes `logs/slow_logs/*` older than `SLOW_LOG_RETENTION_DAYS`).
+`BackgroundScheduler`, one independent instance per gunicorn worker —
+correctness across workers comes from PostgreSQL advisory locks, not
+from there being a single scheduler process): six possible jobs today —
+`slow_log_cleanup` (nightly 03:00, pre-existing), `log_manual_cleanup`
+(nightly 03:15), `audit_log_cleanup` (nightly 03:30), `auth_pattern_
+detection` (every 5 min), `connection_rollup` (every 15 min, gated by
+`CONNECTION_ROLLUP_ENABLED`, default `false`), `connection_pattern_
+detection` (every 15 min, gated by `CONNECTION_PATTERN_DETECTION_ENABLED`,
+default `false` — both monitoring flags are independent of each other).
 `get_job_status()` exists for surfacing job state in an admin panel but has
 no callers anywhere — not wired into any route yet.
 
@@ -177,15 +203,67 @@ node, any engine/role — `db_type`, `role`, connection fields, optional SSH
 fields, `pmm_node_name`). Topology (e.g. "1 primary + 8 replicas" vs "15
 Mongo nodes") is just rows with different `role` values on one flexible
 table, not per-engine schemas. `ToolUser` is unrelated to `Server`/`Project`
-(see RBAC note above).
+(see RBAC note above). Audit/anomaly-detection tables (all additive,
+`db.create_all()`, no Alembic anywhere in this repo — see below):
+`AuditLog` (`app/models/audit_log.py`); `KnownSourceIP`
+(`app/models/auth_pattern.py`, Category A — this tool's own login
+history); `ConnectionHourlyStat`/`ConnectionKnownOperationCategory`
+(`app/models/connection_pattern.py`, Category B — this tool's own
+connections *to* customer servers, never customer-database-native
+telemetry).
+
+**Audit logging, RBAC V2, and connection-pattern anomaly detection
+(Phases 1–6d)** — a large, additive subsystem layered on top of
+everything above, read `docs/PHASE_6C_CONNECTION_PATTERNS.md` for full
+detail before touching any of it:
+- **Audit logging** (`app/services/audit_service.py`,
+  `app/services/audit_events.py`): every event is one of three
+  reliability tiers (`security_critical`/`administrative`/`operational`),
+  written via `record_security_critical_event()` (no-commit, caller's own
+  transaction), `record_standalone_security_event()`/`record_event()`
+  (own commit, swallows a write failure rather than blocking the real
+  action), never raw `AuditLog(...)` construction elsewhere. Retention is
+  tiered (180 days security-critical, 15 days everything else,
+  `app/services/audit_retention.py`). **Audit History Viewer**
+  (`app/modules/audit_viewer/`, `/admin/audit-log/`) is the one place to
+  browse/export it — server-rendered, no JSON API, gated by `audit.view`/
+  `audit.export`.
+- **Category A — auth pattern detection** (`app/services/
+  auth_pattern_detection.py`): new-source-IP and repeated-login-failure
+  detectors over this tool's *own* login history only.
+- **Category B — connection instrumentation + anomaly detection**:
+  `app/services/db_connection_audit.py::audited_connection()` is the
+  *only* place that writes a `db_connection.success`/`db_connection.
+  failure` event, wrapped around every direct connection this tool makes
+  to a monitored server (one event per real connection, across every
+  `checks.py`/`explainer.py`/`killer.py` et al.). `app/services/
+  connection_rollup.py` (hourly per-server rollup) and `app/services/
+  connection_pattern_detection.py` (three detectors: `new_operation_
+  category`, `repeated_failures`, `volume_spike`) read that telemetry —
+  never a customer database directly. Both the rollup job and the
+  detection job are **disabled by default** (`CONNECTION_ROLLUP_ENABLED`/
+  `CONNECTION_PATTERN_DETECTION_ENABLED`, both `false`) — confirm before
+  assuming either is live in any given environment.
+- **Connection Patterns Dashboard** (`app/modules/connection_patterns/`,
+  `/admin/connection-patterns/`): read-only JSON APIs + a fleet dashboard
+  + a per-server drill-down page, Chart.js, reusing `audit.view` (no new
+  permission). Never opens a customer-database connection itself — it
+  only reads what the rollup/detection jobs already recorded. `audit.view`
+  is global (no project-level ACL exists anywhere in this app); the
+  dashboard's project/engine/server filters are query-narrowing
+  conveniences, not an access-control boundary.
 
 ## Known stale/leftover state
 
 - `README.md` predates the auth/RBAC system and several modules
   (query_monitor, pmm, slow_log, log_analyzer, log_manual, users, admin) —
   it still says "No authentication/RBAC" and only documents Projects/
-  Servers/Health/Replication/Storage. Trust the code over the README for
-  anything beyond those five.
+  Servers/Health/Replication/Storage. It also predates all of Phases 1–6d
+  (audit logging, RBAC V2, `audit_viewer`, auth/connection pattern
+  detection, `connection_patterns`) — none of that is mentioned in it
+  either. Trust the code (and `docs/PHASE_6C_CONNECTION_PATTERNS.md` for
+  the Phase 6c/6d subsystem specifically) over the README for anything
+  beyond Projects/Servers/Health/Replication/Storage.
 - The repo root has stale, out-of-date duplicate copies of three files that
   actually live under `app/`: `pmm_service.py`, `custom.css`, `detail.html`.
   They are **not imported/served from anywhere** — the real, actively-edited
