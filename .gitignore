@@ -14,3 +14,11 @@ venv/
 .pytest_cache/
 .claude/
 snapshots/.results/
+
+# Schema-diff feature: input configs (may embed a plaintext DB password
+# via connection.password -- the script also supports connection.
+# password_file as the secure alternative) and the real customer schema
+# snapshots the extraction scripts produce. Never belong in version
+# control regardless of which form the password takes.
+scripts/schema_diff/*.json
+snapshots/
