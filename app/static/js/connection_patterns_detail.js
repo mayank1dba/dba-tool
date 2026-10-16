@@ -77,6 +77,10 @@
     } catch (e) {
       if (!summaryGuard.isCurrent(token)) return;
       console.error('Connection Patterns server summary failed:', e);
+      // Previously silent (no user-visible message at all on a genuine
+      // fetch/parse failure here, unlike the dashboard's own equivalent
+      // loader) -- fixed to match.
+      renderErrorBanner('Could not load summary data -- check the browser console.');
     } finally {
       if (summaryGuard.isCurrent(token) && kpiRow) kpiRow.classList.remove('cp-loading');
     }

@@ -198,6 +198,30 @@
     }
   }
 
+  // Both renderSummary() and renderAttentionTable() are the ONLY code that
+  // ever moves cp-subtitle/cp-attention-body out of their initial
+  // "Loading…" template text -- neither runs on a failed fetch, so
+  // without this, a summary API failure left both elements stuck
+  // reading "Loading…" forever (a real defect: the loading indicator
+  // never cleared on a failed request, only on a successful one). Called
+  // from both of loadSummary()'s own failure paths below.
+  function clearSummaryLoadingPlaceholders() {
+    setText('cp-subtitle', 'Could not load summary data.');
+    const tbody = document.getElementById('cp-attention-body');
+    if (!tbody) return;
+    clearChildren(tbody);
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 3;
+    td.style.paddingLeft = '16px';
+    td.style.fontSize = '11px';
+    td.style.color = 'var(--dba-text-4)';
+    td.style.fontStyle = 'italic';
+    td.textContent = 'Could not load this data.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
   async function loadSummary() {
     const token = summaryGuard.start();
     const kpiRow = document.getElementById('cp-kpi-row');
@@ -208,6 +232,7 @@
       if (!summaryGuard.isCurrent(token)) return; // a newer request already superseded this one
       if (!r.ok || body.ok === false) {
         renderErrorBanner(body.error || body.message || 'The summary API returned an error.');
+        clearSummaryLoadingPlaceholders();
         return;
       }
       hideErrorBanner();
@@ -216,6 +241,7 @@
       if (!summaryGuard.isCurrent(token)) return;
       console.error('Connection Patterns summary failed:', e);
       renderErrorBanner('Could not load summary data -- check the browser console.');
+      clearSummaryLoadingPlaceholders();
     } finally {
       if (summaryGuard.isCurrent(token) && kpiRow) kpiRow.classList.remove('cp-loading');
     }
