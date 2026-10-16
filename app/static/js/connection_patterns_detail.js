@@ -20,11 +20,16 @@
 
   const {
     STATUS_LABELS, statusBadgeStyle, fmtTimestamp, buildAuditLink, buildTrendChartConfig,
-    monitoringBannerMessage, createStaleGuard,
+    trendHasAnyData, monitoringBannerMessage, createStaleGuard,
   } = window.CPCommon;
   const summaryGuard = createStaleGuard();
   const trendGuard = createStaleGuard();
   const alertsGuard = createStaleGuard();
+
+  // Set from the last successful summary response, read by renderTrend()
+  // to word its own empty-state message correctly -- see the dashboard's
+  // own identical pattern in connection_patterns.js.
+  let lastRollupEnabled = null;
 
   function noteRefreshed() {
     setText('cpd-last-updated', 'Updated ' + new Date().toLocaleTimeString());
@@ -64,6 +69,7 @@
       }
       hideErrorBanner();
       setText('kpi-rollup-val', fmtTimestamp(body.rollup.last_rolled_up_at));
+      lastRollupEnabled = !!body.rollup.enabled;
       noteRefreshed();
 
       const banner = document.getElementById('cpd-monitoring-banner');
@@ -108,12 +114,36 @@
     setText('kpi-status-val', STATUS_LABELS[body.status] || body.status);
 
     const insufficientEl = document.getElementById('cpd-trend-insufficient');
-    const series = body.hourly_series || [];
-    if (body.status === 'missing_current_hour' && series.length === 0) {
-      insufficientEl.textContent = 'No rollup data recorded for this server in the selected time range ' +
-        '(either rollup has not run for this server yet, or it was only recently registered).';
-      insufficientEl.style.display = 'block';
-    } else if (body.status === 'missing_current_hour') {
+    const emptyEl = document.getElementById('cpd-trend-empty');
+    const chartWrap = document.getElementById('cpd-trend-chart-wrap');
+    const legend = document.getElementById('cpd-trend-legend');
+
+    setText('kpi-baseline-mean-val', body.baseline && body.baseline.mean !== null && body.baseline.mean !== undefined
+      ? body.baseline.mean.toLocaleString() : '—');
+    setText('kpi-threshold-val', body.baseline && body.baseline.spike_threshold !== null && body.baseline.spike_threshold !== undefined
+      ? body.baseline.spike_threshold.toLocaleString() : '—');
+
+    if (!trendHasAnyData(body)) {
+      // Same reasoning as the dashboard's own renderTrend() -- see
+      // connection_patterns.js. Nothing to plot across the whole
+      // requested range, so skip Chart.js entirely rather than show an
+      // empty 0-1-axis graph.
+      destroyChart();
+      chartWrap.style.display = 'none';
+      legend.style.display = 'none';
+      insufficientEl.style.display = 'none';
+      emptyEl.textContent = lastRollupEnabled === false
+        ? 'Connection rollup is disabled, so no historical data exists yet for this server.'
+        : 'No connection data recorded for this server in the selected time range -- try a wider time range.';
+      emptyEl.style.display = 'block';
+      return;
+    }
+
+    emptyEl.style.display = 'none';
+    chartWrap.style.display = '';
+    legend.style.display = '';
+
+    if (body.status === 'missing_current_hour') {
       insufficientEl.textContent = 'The most recent hour has not been rolled up yet -- shown data stops before "now".';
       insufficientEl.style.display = 'block';
     } else if (body.status === 'insufficient_samples') {
@@ -123,11 +153,6 @@
     } else {
       insufficientEl.style.display = 'none';
     }
-
-    setText('kpi-baseline-mean-val', body.baseline && body.baseline.mean !== null && body.baseline.mean !== undefined
-      ? body.baseline.mean.toLocaleString() : '—');
-    setText('kpi-threshold-val', body.baseline && body.baseline.spike_threshold !== null && body.baseline.spike_threshold !== undefined
-      ? body.baseline.spike_threshold.toLocaleString() : '—');
 
     destroyChart();
     const ctx = document.getElementById('cpd-trend-chart');

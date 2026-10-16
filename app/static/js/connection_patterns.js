@@ -55,10 +55,18 @@
 
   const {
     STATUS_LABELS, statusBadgeStyle, fmtTimestamp, buildAuditLink, buildTrendChartConfig,
-    monitoringBannerMessage, createStaleGuard,
+    trendHasAnyData, monitoringBannerMessage, createStaleGuard,
   } = window.CPCommon;
   const summaryGuard = createStaleGuard();
   const trendGuard = createStaleGuard();
+
+  // Set from the last successful summary response, read by renderTrend()
+  // to word its own empty-state message correctly ("monitoring disabled"
+  // vs. "monitoring enabled, just nothing recorded yet") -- null until
+  // the first summary load completes, in which case the trend empty
+  // state falls back to a neutral, not-incorrect wording rather than
+  // guessing.
+  let lastRollupEnabled = null;
 
   // href for a "View Details" link to the per-server detail page (Batch
   // C), carrying the dashboard's current project/engine/hours filters so
@@ -105,6 +113,7 @@
 
     setText('kpi-rollup-val', fmtTimestamp(body.rollup.last_rolled_up_at));
     setText('kpi-rollup-delta', body.rollup.enabled ? 'Rollup enabled' : 'Rollup disabled');
+    lastRollupEnabled = !!body.rollup.enabled;
 
     setText('kpi-new-category-val', body.alerts.new_operation_category);
     setText('kpi-repeated-failures-val', body.alerts.repeated_failures);
@@ -274,12 +283,34 @@
     badge.textContent = STATUS_LABELS[body.status] || body.status;
 
     const insufficientEl = document.getElementById('cp-trend-insufficient');
-    const series = body.hourly_series || [];
-    if (body.status === 'missing_current_hour' && series.length === 0) {
-      insufficientEl.textContent = 'No rollup data recorded for this server in the selected time range ' +
-        '(either rollup has not run for this server yet, or it was only recently registered).';
-      insufficientEl.style.display = 'block';
-    } else if (body.status === 'missing_current_hour') {
+    const emptyEl = document.getElementById('cp-trend-empty');
+    const chartWrap = document.getElementById('cp-trend-chart-wrap');
+    const legend = document.getElementById('cp-trend-legend');
+
+    if (!trendHasAnyData(body)) {
+      // Nothing at all to plot across the whole requested range -- a
+      // Chart.js bar chart with every value null would render as a
+      // large, empty plot area on a meaningless 0-1 y-axis. Show one
+      // clear, context-aware message instead and skip Chart.js
+      // entirely. This supersedes the finer-grained insufficientEl text
+      // below -- there is nothing for that text to qualify when there is
+      // no chart to show in the first place.
+      destroyChart();
+      chartWrap.style.display = 'none';
+      legend.style.display = 'none';
+      insufficientEl.style.display = 'none';
+      emptyEl.textContent = lastRollupEnabled === false
+        ? 'Connection rollup is disabled, so no historical data exists yet for this server.'
+        : 'No connection data recorded for this server in the selected time range -- try a wider time range.';
+      emptyEl.style.display = 'block';
+      return;
+    }
+
+    emptyEl.style.display = 'none';
+    chartWrap.style.display = '';
+    legend.style.display = '';
+
+    if (body.status === 'missing_current_hour') {
       insufficientEl.textContent = 'The most recent hour has not been rolled up yet -- shown data stops before "now".';
       insufficientEl.style.display = 'block';
     } else if (body.status === 'insufficient_samples') {

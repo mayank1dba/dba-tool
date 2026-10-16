@@ -157,10 +157,11 @@
       </div>
     </div>
     <div id="cp-trend-insufficient" style="display:none;font-size:11px;color:var(--dba-text-4);font-style:italic;margin-bottom:8px"></div>
-    <div style="position:relative;height:220px">
+    <div id="cp-trend-empty" role="status" style="display:none;font-size:12px;color:var(--dba-text-4);font-style:italic;text-align:center;padding:48px 16px"></div>
+    <div id="cp-trend-chart-wrap" style="position:relative;height:220px">
       <canvas id="cp-trend-chart"></canvas>
     </div>
-    <div style="display:flex;gap:14px;font-size:10px;color:var(--dba-text-4);margin-top:8px;flex-wrap:wrap">
+    <div id="cp-trend-legend" style="display:flex;gap:14px;font-size:10px;color:var(--dba-text-4);margin-top:8px;flex-wrap:wrap">
       <span><span style="display:inline-block;width:8px;height:8px;background:#388bfd;border-radius:2px;margin-right:4px"></span>Hourly connections</span>
       <span><span style="display:inline-block;width:8px;height:2px;background:#8b949e;margin-right:4px;vertical-align:middle"></span>Baseline mean</span>
       <span><span style="display:inline-block;width:8px;height:2px;background:#e3b341;margin-right:4px;vertical-align:middle"></span>Spike threshold</span>

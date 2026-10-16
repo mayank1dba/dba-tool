@@ -99,12 +99,10 @@
     return '/admin/audit-log/?' + params.toString();
   }
 
-  // Builds a Chart.js mixed bar/line config from a Batch A/C trend API
-  // response shape ({hourly_series, baseline}) -- used identically by
-  // both pages. Returns null datasets/lines are simply omitted when the
-  // backend reports no trustworthy baseline (insufficient_samples /
-  // missing_current_hour) rather than drawing a misleading line at zero.
-  function buildTrendChartConfig(body) {
+  // Shared by buildTrendChartConfig() and trendHasAnyData() so the two
+  // can never disagree about which slots are real data vs. a genuine gap
+  // -- exactly one place computes the gap-aware hourly grid.
+  function _computeTrendPoints(body) {
     const series = body.hourly_series || [];
     const byHour = new Map(series.map((p) => [p.hour_start, p]));
     const timeRange = body.time_range || {};
@@ -119,8 +117,36 @@
       ? _buildHourlySlots(timeRange.start, timeRange.end)
       : series.map((p) => _parseNaiveUtc(p.hour_start));
 
-    const labels = slots.map(fmtHourLabelUTC);
     const points = slots.map((d) => byHour.get(_isoHourKey(d)) || null);
+    return { slots, points };
+  }
+
+  // True when at least one hourly slot has a REAL recorded point --
+  // including one whose total_count is legitimately 0 (a real "nothing
+  // happened this hour" fact, never the same thing as a missing/never-
+  // rolled-up hour: a missing slot is `null`, a real zero-connection hour
+  // is a present point object with total_count === 0). Never touches the
+  // slot-building logic itself -- just asks the same question
+  // _computeTrendPoints() already answers, so this can never drift out of
+  // sync with what the chart itself would actually plot.
+  function trendHasAnyData(body) {
+    const { points } = _computeTrendPoints(body);
+    return points.some((p) => p !== null);
+  }
+
+  // Builds a Chart.js mixed bar/line config from a Batch A/C trend API
+  // response shape ({hourly_series, baseline}) -- used identically by
+  // both pages. Returns null datasets/lines are simply omitted when the
+  // backend reports no trustworthy baseline (insufficient_samples /
+  // missing_current_hour) rather than drawing a misleading line at zero.
+  // Callers should check trendHasAnyData(body) first and skip calling
+  // this entirely when it returns false (see the per-page renderTrend()
+  // functions) -- called anyway, this still builds a valid, all-null-bars
+  // config, which is exactly the "big empty 0-1 axis graph" this change
+  // exists to stop presenting.
+  function buildTrendChartConfig(body) {
+    const { slots, points } = _computeTrendPoints(body);
+    const labels = slots.map(fmtHourLabelUTC);
     // null (not 0) for a missing hour -- Chart.js draws a real gap for a
     // null data point, never a bar/line dipping to zero.
     const totals = points.map((p) => (p ? p.total_count : null));
@@ -215,6 +241,6 @@
 
   global.CPCommon = {
     STATUS_LABELS, statusBadgeStyle, fmtTimestamp, buildAuditLink, buildTrendChartConfig,
-    monitoringBannerMessage, createStaleGuard,
+    trendHasAnyData, monitoringBannerMessage, createStaleGuard,
   };
 })(window);
