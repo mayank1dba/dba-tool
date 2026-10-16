@@ -42,6 +42,14 @@ ENGINE = "mongodb"
 SYSTEM_DBS = {"admin", "local", "config"}
 
 
+class PasswordFileError(RuntimeError):
+    """Raised by resolve_password() when connection.password_file can't be
+    used. The message is built only from the path and the kind of problem
+    (not found / not a file / not readable / empty) -- it never includes
+    the file's contents, so it's always safe to print to stderr or let
+    propagate into the script's own top-level exception handler."""
+
+
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", required=True, help="Path to the extraction config JSON")
@@ -82,9 +90,36 @@ def load_config(args) -> dict:
 
 
 def resolve_password(connection: dict):
-    if connection.get("password_file"):
-        with open(connection["password_file"]) as f:
-            return f.read().strip()
+    """Preserves the exact prior behavior for a valid config: password_file
+    wins when set, its content is stripped, otherwise connection["password"]
+    (or None if absent -- deliberately NOT "", since connect() below turns
+    a falsy password into `None` to support anonymous/no-auth Mongo
+    connections, which is a real, valid, existing use case this must not
+    break) is used unchanged. What's new is that a password_file which
+    can't actually be used now raises a clear PasswordFileError instead of
+    letting a raw OSError subtype and its default message propagate."""
+    password_file = connection.get("password_file")
+    if password_file:
+        if not os.path.exists(password_file):
+            raise PasswordFileError(f"password_file not found: {password_file}")
+        if os.path.isdir(password_file):
+            raise PasswordFileError(f"password_file is a directory, not a file: {password_file}")
+        try:
+            with open(password_file) as f:
+                content = f.read().strip()
+        except PermissionError:
+            raise PasswordFileError(f"password_file is not readable (permission denied): {password_file}") from None
+        except OSError as exc:
+            raise PasswordFileError(
+                f"password_file could not be read ({exc.__class__.__name__}): {password_file}"
+            ) from None
+        if not content:
+            # An empty credential file is always a misconfiguration, never
+            # a legitimate empty password -- failing clearly here beats
+            # silently attempting an anonymous/no-auth connection the
+            # config never actually asked for.
+            raise PasswordFileError(f"password_file is empty: {password_file}")
+        return content
     return connection.get("password")
 
 
