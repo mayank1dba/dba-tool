@@ -65,6 +65,15 @@ def create_app(config_name: str | None = None) -> Flask:
     # behavioral side effect on its own.
     from app.models import connection_pattern  # noqa: F401
 
+    # Client IP Connection Analysis Stage 1 — four new tables (raw
+    # per-snapshot samples, sample-run metadata, hourly rollup, and the
+    # never-capped known-IP table). Same eager-import-for-create_all()
+    # reason as every model above. Persistence is wired into the
+    # existing Health -> Connections request path
+    # (app/services/client_ip_capture.py), not triggered by this import
+    # -- importing this module has no behavioral side effect on its own.
+    from app.models import client_ip_pattern  # noqa: F401
+
     # Assigns a fresh correlation id to every request, stored in Flask's
     # request-scoped `g` — see app/services/audit_service.py's module
     # docstring ("Correlation IDs") for exactly what this is for and its
