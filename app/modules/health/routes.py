@@ -16,6 +16,7 @@ or waits on any other server.
 import logging
 
 from flask import Blueprint, current_app, jsonify, render_template, request
+from flask_login import current_user
 
 from app.auth import permission_required
 from app.models.project import Project
@@ -96,13 +97,29 @@ def connections_page(server_id: int):
 @health_bp.route("/api/connections/<int:server_id>")
 @permission_required("health.view")
 def connections_api(server_id: int):
-    """JSON: where this server's connections come from."""
+    """JSON: where this server's connections come from.
+
+    Also persists one Client IP Connection Analysis Stage 1 snapshot from
+    this same result (see app/services/client_ip_capture.py) -- purely
+    additive, best-effort, and never allowed to affect this response: the
+    JSON below is built from `result` before the persistence call, and
+    the persistence call can only log-and-swallow a failure, never raise
+    past this route.
+    """
     server = Server.query.get_or_404(server_id)
     connect_timeout = current_app.config["REMOTE_CONNECT_TIMEOUT_SECONDS"]
     query_timeout = current_app.config["REMOTE_QUERY_TIMEOUT_SECONDS"]
 
     from app.modules.health.connections import get_connection_details
-    return jsonify(get_connection_details(server, connect_timeout, query_timeout))
+    result = get_connection_details(server, connect_timeout, query_timeout)
+
+    from app.services.client_ip_capture import record_client_ip_snapshot
+    record_client_ip_snapshot(
+        server, server.db_type.value, result,
+        triggered_by_user_id=getattr(current_user, "id", None),
+    )
+
+    return jsonify(result)
 
 
 @health_bp.route("/check-multiple", methods=["POST"])

@@ -213,6 +213,19 @@ def _do_connection_pattern_detection(app) -> None:
     run_connection_pattern_detection(app, dry_run=False)
 
 
+def _do_client_ip_retention_cleanup(app) -> None:
+    """Delete expired client_ip_connection_samples/client_ip_sample_runs
+    (default 7 days) and client_ip_hourly_stats (default 45 days) rows --
+    client_ip_known is never touched by this job. See app/services/
+    client_ip_retention.py for the full implementation. Unconditional,
+    same as the other three nightly cleanup jobs above -- NOT gated by
+    any Client IP Connection Analysis feature flag, since Stage 1 (on-
+    demand snapshots) has no such flag and runs whenever a DBA uses the
+    existing Health -> Connections page."""
+    from app.services.client_ip_retention import run_client_ip_retention_cleanup
+    run_client_ip_retention_cleanup(app, dry_run=False)
+
+
 # ── Scheduler lifecycle ──────────────────────────────────────────────
 
 def init_scheduler(app) -> None:
@@ -258,6 +271,20 @@ def init_scheduler(app) -> None:
         trigger=CronTrigger(hour=3, minute=30),
         id="audit_log_cleanup",
         name="Audit log retention cleanup",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+    # Client IP Connection Analysis Stage 1 retention cleanup: nightly at
+    # 03:45 server time (offset from the three jobs above). Unconditional
+    # -- same reasoning as audit_log_cleanup -- not gated by any feature
+    # flag, since Stage 1 persistence itself isn't flag-gated either (it
+    # runs whenever a DBA opens Health -> Connections).
+    _scheduler.add_job(
+        func=lambda: _do_client_ip_retention_cleanup(app),
+        trigger=CronTrigger(hour=3, minute=45),
+        id="client_ip_retention_cleanup",
+        name="Client IP Connection Analysis retention cleanup",
         replace_existing=True,
         misfire_grace_time=3600,
     )

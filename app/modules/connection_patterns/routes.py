@@ -687,3 +687,101 @@ def api_server_alerts(server_id):
         "scanned_back_to": scanned_back_to,
         "alerts": page_rows,
     })
+
+
+# ── Client IP Connection Analysis (Stage 1) ────────────────────────────
+#
+# Gated by the dedicated `connection_ip.view` permission, NOT audit.view
+# like the rest of this module -- client IPs observed connecting to a
+# monitored database are customer-network-identifying data, a separate
+# sensitivity class from aggregate connection counts/alerts, per the
+# approved Phase B design review. Not granted to any existing non-admin
+# role by default (app/rbac_v2_seed.py) -- an explicit, separate access
+# decision. Same global-permission-no-project-scoping caveat as
+# audit.view applies equally here (see this module's own docstring).
+#
+# Both endpoints are pure reads of this app's own inventory tables
+# (ClientIp*, populated by app/services/client_ip_capture.py from the
+# existing Health -> Connections on-demand check) -- no customer
+# database connection is made by anything in this module, now or before.
+
+@connection_patterns_bp.route("/api/servers/<int:server_id>/client-ips")
+@permission_required("connection_ip.view")
+def api_server_client_ips(server_id):
+    """Ranked top-N client IPs, new/disappeared IPs, and sample coverage
+    for one server's Client IP Connection Analysis section (Stage 1,
+    on-demand snapshots only — Stage 2 background sampling is not
+    implemented)."""
+    from app.services.client_ip_query import (
+        get_new_and_disappeared_ips, get_sample_coverage, get_top_ips,
+    )
+
+    server = Server.query.get_or_404(server_id)
+    hours = _bounded_hours(request.args.get("hours"), DEFAULT_TREND_HOURS, MAX_TREND_HOURS)
+
+    coverage = get_sample_coverage(server_id, hours)
+
+    response = {
+        "ok": True,
+        "generated_at": _utcnow().isoformat(),
+        "server": {"id": server.id, "name": server.name, "engine": server.db_type.value},
+        "window_hours": hours,
+        "coverage": coverage,
+    }
+
+    if coverage["insufficient_samples"]:
+        # Mirrors api_server_trend's own "nothing to show yet" shape —
+        # never a fabricated empty top_ips/new/disappeared result dressed
+        # up as real data.
+        response["top_ips"] = None
+        response["new_and_disappeared"] = None
+        return jsonify(response)
+
+    response["top_ips"] = get_top_ips(server_id, hours)
+    response["new_and_disappeared"] = get_new_and_disappeared_ips(server_id, hours)
+    return jsonify(response)
+
+
+@connection_patterns_bp.route("/api/servers/<int:server_id>/client-ips/runs")
+@permission_required("connection_ip.view")
+def api_server_client_ip_runs(server_id):
+    """Recent sample-run history (success/empty/failed/partial, on-demand
+    only) for the coverage/sparse-vs-regular UI badge."""
+    from app.models.client_ip_pattern import ClientIpSampleRun
+
+    server = Server.query.get_or_404(server_id)
+    hours = _bounded_hours(request.args.get("hours"), DEFAULT_TREND_HOURS, MAX_TREND_HOURS)
+    now = _utcnow()
+    cutoff = now - timedelta(hours=hours)
+
+    rows = (
+        ClientIpSampleRun.query
+        .filter(ClientIpSampleRun.server_id == server_id)
+        .filter(ClientIpSampleRun.sampled_at >= cutoff)
+        .order_by(ClientIpSampleRun.sampled_at.desc())
+        .limit(200)
+        .with_entities(
+            ClientIpSampleRun.sampled_at, ClientIpSampleRun.status,
+            ClientIpSampleRun.sample_source, ClientIpSampleRun.ip_count,
+            ClientIpSampleRun.total_observed_connections, ClientIpSampleRun.error_category,
+        )
+        .all()
+    )
+
+    return jsonify({
+        "ok": True,
+        "server": {"id": server.id, "name": server.name, "engine": server.db_type.value},
+        "window_hours": hours,
+        "runs": [
+            {
+                "sampled_at": sampled_at.isoformat(),
+                "status": status,
+                "sample_source": sample_source,
+                "ip_count": ip_count,
+                "total_observed_connections": total_observed_connections,
+                "error_category": error_category,
+            }
+            for sampled_at, status, sample_source, ip_count,
+                total_observed_connections, error_category in rows
+        ],
+    })

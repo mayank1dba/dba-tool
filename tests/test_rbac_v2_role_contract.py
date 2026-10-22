@@ -58,9 +58,11 @@ def test_admin_canonical_set_is_full_catalog(app, db):
         catalog_keys = {p.key for p in Permission.query.all()}
     assert set(ROLE_PERMISSIONS["admin"]) == catalog_keys
     # 37 as of the RBAC role-contract audit, +2 for Phase 4's audit.view/
-    # audit.export (admin-only, added to the catalog but never granted to
-    # dba/readonly/viewer -- see app/rbac_v2_seed.py).
-    assert len(ROLE_PERMISSIONS["admin"]) == 39
+    # audit.export, +1 for Client IP Connection Analysis Stage 1's
+    # connection_ip.view (all three admin-only by construction -- added
+    # to the catalog but never granted to dba/readonly/viewer -- see
+    # app/rbac_v2_seed.py).
+    assert len(ROLE_PERMISSIONS["admin"]) == 40
 
 
 def test_dba_canonical_set_exact(app, db):

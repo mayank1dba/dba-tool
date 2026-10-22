@@ -145,6 +145,13 @@ PERMISSIONS = [
      "View the Audit History log (authentication, RBAC, and administrative events)."),
     ("audit.export", "audit", "EXECUTE", "HIGH",
      "Export Audit History as CSV - bulk extraction of security event history leaving the system."),
+
+    ("connection_ip.view", "connection_ip", "VIEW", "MEDIUM",
+     "View Client IP Connection Analysis history/trends (Stage 1) - client IPs observed "
+     "connecting to monitored database servers are customer-network-identifying data, "
+     "gated separately from audit.view/health.view by design; deliberately NOT granted to "
+     "any existing non-admin role by default (viewer/readonly/dba) - an explicit, separate "
+     "grant decision for whichever role(s) should see it."),
 ]
 
 

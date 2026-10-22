@@ -127,6 +127,52 @@
   </div>
 </div>
 
+{% if current_user.has_permission("connection_ip.view") %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2 mt-3">
+  <div class="dba-section-label" style="flex:1">Client IP Connection Analysis</div>
+</div>
+<div class="dba-metric-card mb-3" style="padding:14px">
+  <div id="cip-placeholder" style="font-size:12px;color:var(--dba-text-4);font-style:italic">Loading…</div>
+  <div id="cip-insufficient" style="display:none;font-size:12px;color:var(--dba-text-4);font-style:italic;text-align:center;padding:32px 16px"></div>
+  <div id="cip-body" style="display:none">
+    <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+      <span id="cip-coverage-badge" style="font-size:10px;padding:1px 8px;border-radius:4px"></span>
+      <span id="cip-coverage-detail" style="font-size:11px;color:var(--dba-text-4)"></span>
+    </div>
+    <div id="cip-coverage-note" style="font-size:10px;color:var(--dba-text-4);font-style:italic;margin-bottom:10px">
+      Figures below are averages across whatever on-demand snapshots were taken — not a continuous,
+      time-weighted measurement. A server checked rarely will show sparser, less reliable trends than
+      one checked often.
+    </div>
+
+    <div style="font-size:11px;font-weight:500;color:var(--dba-text-4);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Top client IPs</div>
+    <table class="table table-hover align-middle mb-3" style="font-size:12px">
+      <thead>
+        <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+          <th style="padding-left:16px">Client IP</th>
+          <th>Peak concurrent</th>
+          <th>Avg concurrent</th>
+          <th>Total observed</th>
+          <th>Change vs. prior period</th>
+        </tr>
+      </thead>
+      <tbody id="cip-top-ips-body"></tbody>
+    </table>
+
+    <div class="row g-3">
+      <div class="col-md-6">
+        <div style="font-size:11px;font-weight:500;color:var(--dba-text-4);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px" id="cip-new-ips-label">New IPs this period</div>
+        <ul id="cip-new-ips-list" class="mb-0" style="font-size:12px;padding-left:18px"></ul>
+      </div>
+      <div class="col-md-6">
+        <div style="font-size:11px;font-weight:500;color:var(--dba-text-4);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Disappeared IPs</div>
+        <ul id="cip-disappeared-ips-list" class="mb-0" style="font-size:12px;padding-left:18px"></ul>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 </div>
 {% endblock %}
 
@@ -134,4 +180,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="{{ url_for('static', filename='js/connection_patterns_common.js') }}"></script>
 <script src="{{ url_for('static', filename='js/connection_patterns_detail.js') }}"></script>
+{% if current_user.has_permission("connection_ip.view") %}
+<script src="{{ url_for('static', filename='js/client_ip_analysis.js') }}"></script>
+{% endif %}
 {% endblock %}
