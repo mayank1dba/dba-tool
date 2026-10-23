@@ -502,6 +502,18 @@ code {
 .dba-cli-warn { background:var(--dba-amber-bg); border-color:var(--dba-amber); }
 .dba-cli-warn:hover { background:var(--dba-amber-bg); }
 
+/* ── Replication: compact row list + drawer (Phase C2) ─────────────── */
+.dba-status-dot { width:8px; height:8px; border-radius:50%; display:inline-block; flex-shrink:0; }
+.dba-collapse-sec .btn:hover { background:var(--dba-bg-card) !important; }
+.dba-member-row:hover { filter:brightness(0.97); }
+.dba-member-detail { font-size:11px; }
+#repl-drawer .offcanvas-body { min-height:0; }
+#repl-drawer .nav-tabs .nav-link { color:var(--dba-text-3); border:0; border-bottom:2px solid transparent; }
+#repl-drawer .nav-tabs .nav-link.active { color:var(--dba-text-1); border-bottom-color:var(--dba-blue); background:transparent; }
+@media (max-width: 576px) {
+    #repl-drawer { width:100% !important; }
+}
+
 /* ── Server detail page ─────────────────────────────────────────── */
 
 /* traffic lights in server list */

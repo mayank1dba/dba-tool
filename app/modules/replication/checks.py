@@ -103,13 +103,14 @@ def _base_result() -> dict:
 
 def check_mysql_replication(server, connect_timeout: int, query_timeout: int) -> dict:
     import pymysql
-    from app.models.server import ServerRole
+    from app.models.server import DatabaseType, ServerRole
 
     from app.services.db_connection_audit import audited_connection
 
     result = _base_result()
     started = time.monotonic()
     conn = None
+    is_mariadb = server.db_type == DatabaseType.MARIADB
     try:
         with audited_connection(server, server.db_type.value, "replication_check"):
             conn = pymysql.connect(
@@ -125,10 +126,10 @@ def check_mysql_replication(server, connect_timeout: int, query_timeout: int) ->
         with conn.cursor() as cur:
             if server.role in (ServerRole.PRIMARY, ServerRole.MASTER):
                 result["view"] = "primary"
-                _fill_mysql_primary_view(cur, result)
+                _fill_mysql_primary_view(cur, result, is_mariadb)
             else:
                 result["view"] = "replica"
-                _fill_mysql_replica_view(cur, result)
+                _fill_mysql_replica_view(cur, result, is_mariadb)
 
         result["connected"] = True
         result["status"] = _mysql_status(result)
@@ -149,28 +150,56 @@ def check_mysql_replication(server, connect_timeout: int, query_timeout: int) ->
     return result
 
 
-def _fill_mysql_primary_view(cur, result: dict) -> None:
-    """Binlog position + list of currently connected replicas, as seen from a primary."""
+def _fill_mysql_primary_view(cur, result: dict, is_mariadb: bool = False) -> None:
+    """Binlog position + list of currently connected replicas, as seen from a primary.
+
+    Engine-aware command selection (Phase C1 fix): MariaDB has never, at
+    any released version, implemented MySQL 8.0.22's renamed
+    `SHOW BINARY LOG STATUS` / `SHOW REPLICAS` commands -- it only ever
+    supports the legacy `SHOW MASTER STATUS` / `SHOW SLAVE HOSTS` syntax
+    for these two, regardless of version. For a MariaDB server we go
+    straight to the legacy syntax instead of trying-then-falling-back,
+    so a real MariaDB server never sees the unsupported new syntax at
+    all.
+
+    For MySQL, the try-new-then-fall-back-to-legacy shape is preserved
+    for older MySQL (< 8.0.22) servers -- but the except clause now also
+    catches ProgrammingError, not just OperationalError. This matters: a
+    MySQL/MariaDB syntax error (error 1064, "you have an error in your
+    SQL syntax") is raised by pymysql as ProgrammingError, a SIBLING of
+    OperationalError under DatabaseError, not a subclass (confirmed
+    directly against pymysql's own error_map) -- `except
+    OperationalError` alone never catches it. This was the actual root
+    cause of the original MariaDB bug: the fallback never fired because
+    the exception type it was watching for was never the one actually
+    raised.
+    """
     import pymysql
 
-    # Binlog file/position - new name (8.0.22+) first, legacy fallback.
-    try:
-        cur.execute("SHOW BINARY LOG STATUS")
-        row = cur.fetchone()
-    except pymysql.err.OperationalError:
+    if is_mariadb:
         cur.execute("SHOW MASTER STATUS")
         row = cur.fetchone()
+    else:
+        try:
+            cur.execute("SHOW BINARY LOG STATUS")
+            row = cur.fetchone()
+        except (pymysql.err.OperationalError, pymysql.err.ProgrammingError):
+            cur.execute("SHOW MASTER STATUS")
+            row = cur.fetchone()
     if row:
         result["binlog_file"] = row.get("File")
         result["binlog_position"] = row.get("Position")
 
-    # Connected replicas - new name (8.0.22+) first, legacy fallback.
-    try:
-        cur.execute("SHOW REPLICAS")
-        rows = cur.fetchall()
-    except pymysql.err.OperationalError:
+    if is_mariadb:
         cur.execute("SHOW SLAVE HOSTS")
         rows = cur.fetchall()
+    else:
+        try:
+            cur.execute("SHOW REPLICAS")
+            rows = cur.fetchall()
+        except (pymysql.err.OperationalError, pymysql.err.ProgrammingError):
+            cur.execute("SHOW SLAVE HOSTS")
+            rows = cur.fetchall()
 
     for row in rows or []:
         result["connected_replicas"].append(
@@ -232,16 +261,38 @@ def _fill_mysql_primary_view(cur, result: dict) -> None:
     ]
 
 
-def _fill_mysql_replica_view(cur, result: dict) -> None:
-    """Full replica view: threads, positions, GTID, parallel workers, safety flags."""
+def _fill_mysql_replica_view(cur, result: dict, is_mariadb: bool = False) -> None:
+    """Full replica view: threads, positions, GTID, parallel workers, safety flags.
+
+    Engine-aware command selection (Phase C1 fix, see
+    _fill_mysql_primary_view()'s docstring for the confirmed root-cause
+    detail on why ProgrammingError must be caught here too).
+
+    MariaDB 10.5.1+ does support `SHOW REPLICA STATUS` as an alias for
+    `SHOW SLAVE STATUS` (part of MariaDB's own, separate replica-
+    terminology initiative) -- but rather than depend on pinpointing the
+    exact MariaDB version boundary without a live server to verify
+    against (explicitly out of scope for this fix per the "do not
+    execute any changes against customer databases" restriction), this
+    always uses `SHOW SLAVE STATUS` for MariaDB: it is guaranteed to
+    work, unchanged, on every MariaDB version ever released, with
+    identical column names across all of them. The existing dual-key
+    lookups below (e.g. `row.get("Source_Host") or
+    row.get("Master_Host")`) already handle whichever naming scheme the
+    server actually returns, so this choice costs nothing in coverage.
+    """
     import pymysql
 
-    try:
-        cur.execute("SHOW REPLICA STATUS")
-        row = cur.fetchone()
-    except pymysql.err.OperationalError:
+    if is_mariadb:
         cur.execute("SHOW SLAVE STATUS")
         row = cur.fetchone()
+    else:
+        try:
+            cur.execute("SHOW REPLICA STATUS")
+            row = cur.fetchone()
+        except (pymysql.err.OperationalError, pymysql.err.ProgrammingError):
+            cur.execute("SHOW SLAVE STATUS")
+            row = cur.fetchone()
 
     if not row:
         result["message"] = "No replication source configured on this server."
@@ -250,7 +301,18 @@ def _fill_mysql_replica_view(cur, result: dict) -> None:
     result["source_host"] = row.get("Source_Host") or row.get("Master_Host")
     result["source_port"] = row.get("Source_Port") or row.get("Master_Port")
 
-    lag = row.get("Seconds_Behind_Master") or row.get("Seconds_Behind_Source")
+    # `or` is wrong here: Seconds_Behind_Master == 0 (fully caught up --
+    # the single most common healthy value) is falsy in Python, so
+    # `0 or row.get("Seconds_Behind_Source")` silently discards the real
+    # 0 and falls through to the (usually absent) second key, turning
+    # lag_seconds into None -- which _mysql_status() below then reports
+    # as "warning" for a perfectly healthy, fully-synced replica. Found
+    # via test_mariadb_replica_view_never_attempts_mysql_only_syntax
+    # while fixing the Phase C1 MariaDB bug; fixed here since it directly
+    # affects replication health evaluation (preserve/improve requirement).
+    lag = row.get("Seconds_Behind_Master")
+    if lag is None:
+        lag = row.get("Seconds_Behind_Source")
     result["lag_seconds"] = int(lag) if lag is not None else None
 
     result["io_running"]     = row.get("Replica_IO_Running")  or row.get("Slave_IO_Running")

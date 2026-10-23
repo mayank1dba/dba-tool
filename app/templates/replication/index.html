@@ -7,7 +7,7 @@
         <div class="dba-page-title">Replication</div>
         <div class="dba-page-sub">Topology view per server — a primary shows its replicas + binlog health, a replica shows its source, lag, backlog, and safety flags. MongoDB shows the whole replica set.</div>
     </div>
-    <div class="d-flex gap-2 align-items-center">
+    <div class="d-flex gap-2 align-items-center flex-wrap">
         <form method="get" class="d-flex">
             <select name="project_id" class="form-select form-select-sm" onchange="this.form.submit()" style="min-width:160px">
                 <option value="">All Projects</option>
@@ -16,51 +16,169 @@
                 {% endfor %}
             </select>
         </form>
-        <button class="btn btn-primary btn-sm d-flex align-items-center gap-1" onclick="checkAllReplication()">
+        <button class="btn btn-primary btn-sm d-flex align-items-center gap-1" id="repl-check-all-btn" onclick="checkAllReplication()">
             <i class="ti ti-refresh" aria-hidden="true"></i> Check all
         </button>
+        <button class="btn btn-outline-secondary btn-sm align-items-center gap-1" id="repl-cancel-all-btn" onclick="cancelCheckAllReplication()" style="display:none">
+            <i class="ti ti-x" aria-hidden="true"></i> Cancel remaining
+        </button>
+        <span id="repl-check-all-progress" style="font-size:11px;color:var(--dba-text-4)"></span>
     </div>
 </div>
 
-<div class="row g-3">
-    {% for server in servers %}
-    {% set eng = server.db_type.value|lower %}
-    <div class="col-md-6 col-xl-4">
-        <div class="dba-metric-card h-100" style="padding:0;overflow:hidden">
-            <div class="d-flex justify-content-between align-items-center" style="padding:12px 15px;border-bottom:1px solid var(--dba-border)">
-                <div class="d-flex align-items-center gap-2" style="min-width:0">
-                    <div class="dba-risk-icon" style="width:30px;height:30px;border-radius:7px;font-weight:600;font-size:11px;flex-shrink:0;
-                         background:{{ 'var(--dba-blue-bg)' if 'mysql' in eng or 'maria' in eng else 'var(--dba-green-bg)' if eng == 'mongodb' else 'rgba(124,58,237,.1)' }};
-                         color:{{ 'var(--dba-blue)' if 'mysql' in eng or 'maria' in eng else 'var(--dba-green)' if eng == 'mongodb' else 'var(--dba-purple)' }}">
-                        {{ 'My' if eng == 'mysql' else 'Ma' if eng == 'mariadb' else 'Mo' if eng == 'mongodb' else 'Pg' }}
-                    </div>
-                    <div style="min-width:0">
-                        <div style="font-weight:600;font-size:13px;color:var(--dba-text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ server.name }}">{{ server.name }}</div>
-                        <div style="font-size:10px;color:var(--dba-text-4)">
-                            {{ server.project.name }} · {{ server.hostname or server.ip_address }}:{{ server.port }}
-                            · <span class="badge" style="font-size:9px;background:var(--dba-bg-hover);color:var(--dba-text-3)">{{ server.role.value }}</span>
-                        </div>
-                    </div>
-                </div>
-                <button class="btn btn-sm btn-outline-primary flex-shrink-0"
-                        id="repl-btn-{{ server.id }}"
-                        onclick="checkReplication({{ server.id }})">Check</button>
+<!-- KPI summary -->
+<div class="row g-2 mb-3" id="repl-kpi-row">
+    {% for key, label, icon, color in [
+        ('total','Total','server-2','dba-text-1'),
+        ('checked','Checked','circle-check','dba-text-1'),
+        ('healthy','Healthy','heart','dba-green'),
+        ('warning','Warning','alert-triangle','dba-amber'),
+        ('critical','Critical','alert-octagon','dba-red'),
+        ('failed','Failed','plug-x','dba-red'),
+        ('not_checked','Not checked','help-circle','dba-text-4'),
+    ] %}
+    <div class="col">
+        <div class="dba-kpi" id="repl-kpi-{{ key }}">
+            <div class="dba-kpi-label">
+                <i class="ti ti-{{ icon }}" style="font-size:12px;color:var(--{{ color }})" aria-hidden="true"></i>
+                {{ label }}
             </div>
-            <div style="padding:12px 15px">
-                <div id="repl-result-{{ server.id }}" style="font-size:12px;color:var(--dba-text-4)">
-                    Not checked yet.
-                </div>
-            </div>
-        </div>
-    </div>
-    {% else %}
-    <div class="col-12">
-        <div class="dba-metric-card text-center py-5">
-            <i class="ti ti-git-branch" style="font-size:32px;color:var(--dba-text-4)" aria-hidden="true"></i>
-            <div style="font-size:13px;color:var(--dba-text-3);margin-top:8px">No active servers in inventory.</div>
+            <div class="dba-kpi-val" style="color:var(--{{ color }});font-size:18px" id="repl-kpi-{{ key }}-val">0</div>
         </div>
     </div>
     {% endfor %}
+</div>
+
+<!-- Filters -->
+<div class="dba-metric-card mb-3 p-3">
+    <div class="row g-2 align-items-end">
+        <div class="col-auto" style="min-width:200px">
+            <label class="form-label" style="font-size:11px">Search</label>
+            <input type="text" class="form-control form-control-sm" id="repl-filter-search" placeholder="Name or host…" autocomplete="off">
+        </div>
+        <div class="col-auto">
+            <label class="form-label" style="font-size:11px">Engine</label>
+            <select class="form-select form-select-sm" id="repl-filter-engine">
+                <option value="">All</option>
+                <option value="mysql">MySQL</option>
+                <option value="mariadb">MariaDB</option>
+                <option value="mongodb">MongoDB</option>
+                <option value="postgresql">PostgreSQL</option>
+            </select>
+        </div>
+        <div class="col-auto">
+            <label class="form-label" style="font-size:11px">Role</label>
+            <select class="form-select form-select-sm" id="repl-filter-role">
+                <option value="">All</option>
+                {% for r in ['primary','master','secondary','replica','standby','hidden','arbiter'] %}
+                <option value="{{ r }}">{{ r|capitalize }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-auto">
+            <label class="form-label" style="font-size:11px">Status</label>
+            <select class="form-select form-select-sm" id="repl-filter-status">
+                <option value="">All</option>
+                <option value="not_checked">Not checked</option>
+                <option value="healthy">Healthy</option>
+                <option value="warning">Warning</option>
+                <option value="critical">Critical</option>
+                <option value="failed">Failed</option>
+            </select>
+        </div>
+        <div class="col-auto">
+            <label class="form-label" style="font-size:11px">Sort by</label>
+            <select class="form-select form-select-sm" id="repl-filter-sort">
+                <option value="name">Name</option>
+                <option value="severity">Status severity</option>
+                <option value="lag">Lag (highest first)</option>
+            </select>
+        </div>
+        <div class="col-auto">
+            <span id="repl-filter-count" style="font-size:11px;color:var(--dba-text-4)"></span>
+        </div>
+    </div>
+</div>
+
+<!-- Compact server list -->
+<div class="dba-metric-card" style="padding:0;overflow:hidden">
+    <table class="table table-hover align-middle mb-0" style="font-size:12px" id="repl-table">
+        <thead>
+            <tr style="font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--dba-text-4)">
+                <th style="padding-left:16px">Status</th>
+                <th>Server</th>
+                <th>Engine</th>
+                <th>Role</th>
+                <th>Project</th>
+                <th>Summary</th>
+                <th>Last checked</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody id="repl-table-body">
+            {% for server in servers %}
+            {% set eng = server.db_type.value|lower %}
+            <tr id="repl-row-{{ server.id }}"
+                data-server-id="{{ server.id }}"
+                data-engine="{{ eng }}"
+                data-role="{{ server.role.value }}"
+                data-name="{{ server.name|lower }}"
+                data-host="{{ (server.hostname or server.ip_address or '')|lower }}"
+                data-project="{{ server.project.name }}"
+                style="cursor:pointer"
+                onclick="openReplicationDrawer({{ server.id }})">
+                <td style="padding-left:16px">
+                    <span class="dba-status-dot" id="repl-dot-{{ server.id }}" style="background:var(--dba-text-4)" title="Not checked yet"></span>
+                </td>
+                <td>
+                    <div style="font-weight:600;color:var(--dba-text-1)">{{ server.name }}</div>
+                    <div style="font-size:10px;color:var(--dba-text-4)">{{ server.hostname or server.ip_address }}:{{ server.port }}</div>
+                </td>
+                <td>
+                    <span class="badge" style="font-size:10px;background:{{ 'var(--dba-blue-bg)' if 'mysql' in eng or 'maria' in eng else 'var(--dba-green-bg)' if eng == 'mongodb' else 'rgba(124,58,237,.1)' }};
+                         color:{{ 'var(--dba-blue)' if 'mysql' in eng or 'maria' in eng else 'var(--dba-green)' if eng == 'mongodb' else 'var(--dba-purple)' }}">
+                        {{ eng }}
+                    </span>
+                </td>
+                <td style="font-size:11px;color:var(--dba-text-3)">{{ server.role.value }}</td>
+                <td style="font-size:11px;color:var(--dba-text-3)">{{ server.project.name }}</td>
+                <td style="font-size:11px;color:var(--dba-text-4)" id="repl-summary-{{ server.id }}">Not checked yet.</td>
+                <td style="font-size:11px;color:var(--dba-text-4)" id="repl-lastchecked-{{ server.id }}">—</td>
+                <td style="padding-right:16px">
+                    <button class="btn btn-sm btn-outline-primary" id="repl-btn-{{ server.id }}"
+                            onclick="event.stopPropagation(); checkReplication({{ server.id }})">Check</button>
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="8" style="padding:32px;text-align:center;color:var(--dba-text-4)">No active servers in inventory.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <div id="repl-empty-filtered" style="display:none;padding:32px;text-align:center;color:var(--dba-text-4);font-size:12px">
+        No servers match the current filters.
+    </div>
+</div>
+
+<!-- Detail drawer -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="repl-drawer" aria-labelledby="repl-drawer-title" style="width:520px">
+    <div class="offcanvas-header" style="border-bottom:1px solid var(--dba-border)">
+        <div style="min-width:0">
+            <h5 class="offcanvas-title" id="repl-drawer-title" style="font-size:14px">—</h5>
+            <div style="font-size:10px;color:var(--dba-text-4)" id="repl-drawer-subtitle"></div>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+    </div>
+    <div class="offcanvas-body d-flex flex-column" style="padding:0;overflow:hidden">
+        <div style="padding:10px 16px;border-bottom:1px solid var(--dba-border);display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span id="repl-drawer-status-badge" style="font-size:10px;padding:2px 9px;border-radius:4px;font-weight:600"></span>
+            <span id="repl-drawer-timestamp" style="font-size:10px;color:var(--dba-text-4)"></span>
+            <button class="btn btn-sm btn-outline-secondary ms-auto" id="repl-drawer-retry-btn" style="font-size:11px">
+                <i class="ti ti-refresh" aria-hidden="true"></i> Retry
+            </button>
+        </div>
+        <ul class="nav nav-tabs" id="repl-drawer-tabs" role="tablist" style="padding:0 16px;flex-shrink:0"></ul>
+        <div class="tab-content flex-grow-1" id="repl-drawer-tab-content" style="overflow-y:auto;padding:14px 16px"></div>
+    </div>
 </div>
 {% endblock %}
 
